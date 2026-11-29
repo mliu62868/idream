@@ -11,7 +11,7 @@ export const adminZhCharacterRecovery: Record<string, string> = {
   "Voice request ended with {code}; no retryability evidence is recorded.": "语音失败：{code}，暂无可重试依据。",
 
   "{action} was committed, but the authoritative Character workspace could not be refreshed{detail}. Refresh the authoritative workspace before another write.": "{action}已生效，但角色工作台的权威数据未能刷新{detail}。请先刷新权威数据，再进行下一次写入。",
-  "{action} command is pending. Character writes stay locked until the worker records a terminal result and the workspace refreshes.": "{action}命令正在处理。工作进程记录终态并刷新工作台之前，角色写入保持锁定。",
+  "{action} is in progress. Editing is paused until it finishes; this page updates automatically.": "{action}正在进行中。完成前暂时不能编辑，本页会自动更新。",
   "{action} may already be accepted. The exact command is being replayed with the same idempotency key before any other Character write is allowed.": "{action}可能已被受理。正在使用相同幂等键重放原命令，确认之前禁止其他角色写入。",
   "{action} was saved before acceptance could be proven, but the automatic replay window expired. Review the action and explicitly resume it; no old command will run automatically.": "{action}在确认受理之前已保存，但自动重放窗口已过期。请检查操作并明确恢复；旧命令不会自动执行。",
   "The authoritative workspace refreshed, but local cleanup needs attention: {detail}": "权威工作台已刷新，但本地清理需要处理：{detail}",

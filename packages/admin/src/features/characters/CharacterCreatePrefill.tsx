@@ -75,6 +75,20 @@ export function CharacterCreatePrefill({
     return () => { current = false; };
   }, [initialTemplateId]);
 
+  // 模板列表很小：挂载即加载，避免「Loading templates…」在用户点开之前一直挂着，看起来像卡住。
+  useEffect(() => {
+    if (initialTemplateId) return; // 预选模板的 effect 会自己拉取并 setTemplates
+    let current = true;
+    void adminV2Operation("GET /api/v2/admin/characters/creation-templates", {})
+      .then((page) => {
+        // 可选助手：拿不到列表就保持「点开再拉取」的旧路径，不在首帧报错。
+        if (current && page?.items) setTemplates((existing) => existing ?? [...page.items]);
+      })
+      .catch(() => undefined);
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅首帧拉取一次
+  }, []);
+
   async function generate() {
     const text = seed.trim();
     if (text.length < 3 || pending) return;

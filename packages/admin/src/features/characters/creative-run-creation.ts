@@ -294,11 +294,13 @@ export function defaultCharacterImageBrief(
   const framing = purpose === "character_cover"
     ? `Head-and-shoulders portrait of ${name}, with the face in sharp focus.`
     : purpose === "character_hero"
-      ? `Wide, cinematic view of ${name} with a clear silhouette and space around the subject.`
-      : `Natural close-up of ${name} making eye contact as if starting a conversation.`;
+      ? `Wide, cinematic environmental shot of ${name}, waist-up or full-body, placed in a real setting that fits who they are, with depth and atmosphere around the subject.`
+      : `Candid, natural moment of ${name} in an everyday setting that fits who they are, relaxed pose, making eye contact as if starting a conversation.`;
   const direction = typeof referenceDirection === "string" ? referenceDirection.trim() : "";
-  const scene = direction
-    ? `Keep the setting, lighting, and mood from the character's visual direction. Adapt the framing for this placement: ${direction}`
-    : "Use soft natural light and a clean, unobtrusive background.";
+  // INTENT: 视觉方向是为第一张肖像写的（常含「头肩特写、干净背景」）。原样拼进 hero / chat
+  // 会压过展示位取景，三张图生成出同一张证件照；非封面位只借它的光线与氛围。
+  const scene = purpose === "character_cover"
+    ? direction || "Use soft natural light and a clean, unobtrusive background."
+    : `Do not reuse the plain studio backdrop or pose of the identity portrait.${direction ? ` Borrow only the lighting and mood from the visual direction, not its framing or background: ${direction}` : ""}`;
   return `${framing} Show exactly one person. ${scene}`.slice(0, 2_000).trim();
 }

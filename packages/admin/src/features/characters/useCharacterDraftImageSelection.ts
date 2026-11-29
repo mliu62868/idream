@@ -145,8 +145,8 @@ export function useCharacterDraftImageSelection({
       feedbackRef.current.warning?.(null);
       feedbackRef.current.message?.(
         recoveryVerification?.kind === "character_identity_bootstrap" || snapshot?.kind === "bootstrap"
-          ? "Identity bootstrap authority is verified in the Character workspace."
-          : "The exact draft asset selection is verified in the Character workspace.",
+          ? "Identity set. New images will use this portrait as the reference face."
+          : "Image saved to the draft. Publish the Character to show it to customers.",
       );
     }, 0);
     return () => window.clearTimeout(timer);

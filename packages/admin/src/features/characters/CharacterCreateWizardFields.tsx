@@ -259,11 +259,11 @@ export function VisualStep({ draft, errors, update }: StepProps) {
     <Grid>
       <Area
         error={errors.identityAnchor}
-        hint="Who they look like at a glance. Every generated image starts from this."
+        hint="Who they look like at a glance, and where they usually are. Every generated image starts from this; without a setting, later images stay on a plain backdrop."
         label="Look in one line"
         name="visualDirection.identityAnchor"
         onChange={(value) => set("identityAnchor", value)}
-        placeholder={t("e.g. A composed late-night radio host in her thirties")}
+        placeholder={t("e.g. A composed late-night radio host in her thirties, at the microphone in a dim studio")}
         value={draft.visualDirection.identityAnchor}
       />
       <Area

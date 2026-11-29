@@ -10,7 +10,7 @@ describe("Character operator Chinese copy", () => {
   it("translates validation and authority status instead of leaking English", () => {
     for (const key of [
       "Write the first message users will receive.",
-      "Identity bootstrap authority is verified in the Character workspace.",
+      "Identity set. New images will use this portrait as the reference face.",
       "Review every selected image before publishing.",
       "Repair persona",
     ]) {

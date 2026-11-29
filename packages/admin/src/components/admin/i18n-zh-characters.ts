@@ -264,10 +264,11 @@ export const adminZhCharacters: Record<string, string> = {
   "Features that never change": "固定外貌特征",
   "Features that never change (one per line)": "固定外貌特征（每行一条）",
   "Image mood and framing": "画面风格",
-  "Who they look like at a glance. Every generated image starts from this.": "一眼看上去是什么样的人，之后每张生成图都以此为起点。",
+  "Who they look like at a glance, and where they usually are. Every generated image starts from this; without a setting, later images stay on a plain backdrop.":
+    "一眼看上去是什么样的人、通常在什么场景。之后每张生成图都以此为起点；不写场景，后续图片会停留在纯色背景上。",
   "What must stay the same in every image, so the character stays recognizable.": "每张图都不能变的外貌，用来保证认得出是同一个人。",
   "Light, framing and mood of the first portrait.": "第一张肖像的光线、构图和氛围。",
-  "e.g. A composed late-night radio host in her thirties": "例如：三十多岁、沉着的深夜电台主持人",
+  "e.g. A composed late-night radio host in her thirties, at the microphone in a dim studio": "例如：三十多岁、沉着的深夜电台主持人，坐在昏暗录音间的麦克风前",
   "e.g. Dark wavy hair\nWarm brown eyes\nSmall scar on the left brow": "例如：深色波浪长发\n温暖的棕色眼睛\n左眉上有一道小疤",
   "e.g. Warm low light, close-up portrait, intimate and quiet": "例如：暖色低光，近景肖像，亲密安静",
   "Say who they look like, the features that never change, and the image mood.": "说明角色的样子、固定不变的外貌特征和画面风格。",
@@ -1717,10 +1718,10 @@ export const adminZhCharacters: Record<string, string> = {
     "当前线上肖像会成为后续图片的封存身份参考；现有线上图片和发布版本不会改变。",
   "The earlier immutable decision is preserved, but it is missing required visible evidence. Record a superseding review to make this candidate actionable.":
     "之前的不可变审核决定会保留，但缺少必需的可见证据。请记录一条替代审核，使该候选图可以继续处理。",
-  "The exact draft asset selection is verified in the Character workspace.":
-    "已在角色工作区确认这张图片写入草稿资产包。",
-  "Identity bootstrap authority is verified in the Character workspace.":
-    "已在角色工作区确认初始身份权威。",
+  "Image saved to the draft. Publish the Character to show it to customers.":
+    "图片已存入草稿。发布角色后，用户才能看到它。",
+  "Identity set. New images will use this portrait as the reference face.":
+    "身份已设定。之后生成的图片都会以这张肖像作为参考脸。",
   "Review every selected image before publishing.":
     "发布前请审核每一张已选图片。",
   "Complete and repair the selected image pack before publishing.":
@@ -2467,4 +2468,8 @@ export const adminZhCharacters: Record<string, string> = {
   "At least one of these images is in use as a display image, so none were removed. Replace it first.":
     "其中有图片正在用作展示图，因此没有移除任何图片。请先替换它。",
   "Create or import images for this Character’s display images.": "为这个角色的展示图创建或导入图片。",
+  "Current identity": "当前身份",
+  "{count} reference images": "{count} 张参考图",
+  "Reference face": "参考脸",
+  "No identity description recorded.": "没有记录身份描述。",
 };

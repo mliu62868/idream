@@ -1,3 +1,4 @@
+import { chatThinkingParameters } from "@idream/shared";
 import { pipelineEndpoint } from "@idream/shared/env";
 import type { ChatChunk, ChatModel } from "../types";
 
@@ -64,9 +65,9 @@ export class PipelineChatModel implements ChatModel {
           characterName: input.characterName,
           stream: true,
           ...(input.maxTokens === undefined ? {} : { max_tokens: input.maxTokens }),
-          // Match the chat service adapter: self-hosted Qwen reasoning models can
-          // spend the whole probe budget in hidden thinking before emitting content.
-          chat_template_kwargs: { enable_thinking: false },
+          // Match the chat service adapter: self-hosted reasoning models (Qwen, Inkling)
+          // can spend the whole bounded budget in hidden thinking before emitting content.
+          ...chatThinkingParameters(this.model, false),
         }),
         signal: controller.signal,
       });

@@ -732,7 +732,7 @@ export function createCharacterCommandJournal(options: {
     next.commandId
       ? {
           kind: "command_pending",
-          message: characterCommandMessage("{action} command is pending. Character writes stay locked until the worker records a terminal result and the workspace refreshes.", { action: next.action }),
+          message: characterCommandMessage("{action} is in progress. Editing is paused until it finishes; this page updates automatically.", { action: next.action }),
           commandId: next.commandId,
         }
       : {

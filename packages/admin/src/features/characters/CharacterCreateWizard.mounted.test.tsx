@@ -23,6 +23,12 @@ vi.mock("@/lib/admin-v2-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/admin-v2-api")>();
   return { ...actual, adminV2Request };
 });
+// 预填区挂载即拉取模板列表（只读 GET）；除此之外创建前不得有任何请求。
+function expectNoRequestsBesideTemplateList() {
+  const others = adminV2Request.mock.calls.filter(([path]) => !String(path).includes("creation-templates"));
+  expect(others).toEqual([]);
+}
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: routerPush }),
 }));
@@ -283,7 +289,7 @@ describe("Character create wizard restore authority", () => {
     expect(missing?.textContent).toContain("Add at least one feature that never changes.");
     expect(missing?.textContent).not.toContain("Describe the image mood and framing.");
     expect(container.querySelector('[name="persona.name"]')).not.toBeNull();
-    expect(adminV2Request).not.toHaveBeenCalled();
+    expectNoRequestsBesideTemplateList();
     await act(async () => [...missing!.querySelectorAll("button")].find((button) => button.textContent?.includes("Add it in visual direction"))!.click());
     await waitUntil(() => container.querySelector('[name="visualDirection.stableTraits"]') !== null);
     // The description never stands in for the look.
@@ -331,7 +337,7 @@ describe("Character create wizard restore authority", () => {
     expect(document.getElementById(name!.getAttribute("aria-describedby")!)?.textContent).toBe("Replace the placeholder with real character information.");
     expect(document.activeElement).toBe(name);
     expect(container.textContent).toContain("Replace the placeholder with real character information.");
-    expect(adminV2Request).not.toHaveBeenCalled();
+    expectNoRequestsBesideTemplateList();
   });
 
   it("preserves spaces and newlines while typing stable visual traits", async () => {
@@ -369,7 +375,7 @@ describe("Character create wizard restore authority", () => {
     const details = container.querySelector('[name="persona.detailsMarkdown"]')!;
     expect(container.textContent).toContain("Additional details must be 24000 characters or fewer.");
     await waitUntil(() => document.activeElement === details);
-    expect(adminV2Request).not.toHaveBeenCalled();
+    expectNoRequestsBesideTemplateList();
   });
 
   it("allows revisiting completed steps and keeps data without creating early", async () => {
@@ -383,7 +389,7 @@ describe("Character create wizard restore authority", () => {
     const visual = container.querySelectorAll<HTMLButtonElement>("ol button")[1];
     await act(async () => visual.click());
     expect(container.querySelector<HTMLTextAreaElement>('[name="visualDirection.stableTraits"]')?.value).toBe("dark wavy hair");
-    expect(adminV2Request).not.toHaveBeenCalled();
+    expectNoRequestsBesideTemplateList();
   });
 
   it("discards a local creation draft only after confirmation without writing a character", async () => {
@@ -397,7 +403,7 @@ describe("Character create wizard restore authority", () => {
     await act(async () => confirm.click());
     expect(window.localStorage.getItem(storageKey)).toBeNull();
     expect(container.querySelector<HTMLInputElement>('[name="persona.name"]')?.value).toBe("");
-    expect(adminV2Request).not.toHaveBeenCalled();
+    expectNoRequestsBesideTemplateList();
   });
 
   it("lets an assigned editor resume an authorized draft without offering creation", async () => {

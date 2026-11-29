@@ -340,7 +340,7 @@ describe("Character workspace — 每个命令出口都接到了运营界面", (
     await act(async () => root.unmount());
     root = createRoot(container);
     await render();
-    await waitUntil(() => bannerContaining("command is pending") !== null, "restored quick pause");
+    await waitUntil(() => bannerContaining("is in progress. Editing is paused") !== null, "restored quick pause");
     expect(releaseTabSelected()).toBe(true);
     expect(adminV2Request.mock.calls.filter(([path]) => path === endpoint).map(([, options]) => options?.idempotencyKey))
       .toEqual([persisted.idempotencyKey, persisted.idempotencyKey]);
@@ -376,7 +376,7 @@ describe("Character workspace — 每个命令出口都接到了运营界面", (
 
     await render();
     await waitUntil(
-      () => bannerContaining("command is pending") !== null,
+      () => bannerContaining("is in progress. Editing is paused") !== null,
       "the accepted replay notice",
     );
 
@@ -595,11 +595,11 @@ describe("Character workspace — 每个命令出口都接到了运营界面", (
 
     await render();
     await waitUntil(
-      () => bannerContaining("command is pending") !== null,
+      () => bannerContaining("is in progress. Editing is paused") !== null,
       "the server-reported command notice",
     );
 
-    expect(bannerContaining("command is pending")).toContain("serving retire");
+    expect(bannerContaining("is in progress. Editing is paused")).toContain("serving retire");
     expect(releaseTabSelected()).toBe(true);
     expect(commandTab()?.disabled).toBe(true);
   });

@@ -22,8 +22,8 @@ describe("character notices retain translation intent until render", () => {
     const journal = createCharacterCommandJournal({ actorId: "operator", characterId: "character", storage: null, request });
     await journal.submit({ action: "Release publish", signature: "publish", endpoint: "/publish", body: {} });
     const message = journal.getSnapshot().notice!.message;
-    expect(renderCharacterCommandMessage(message, zh)).toContain("发布版本命令正在处理");
-    expect(renderCharacterCommandMessage(message, en)).toContain("Release publish command is pending");
+    expect(renderCharacterCommandMessage(message, zh)).toContain("发布版本正在进行中");
+    expect(renderCharacterCommandMessage(message, en)).toContain("Release publish is in progress");
     expect(journal.getSnapshot().writesLocked).toBe(true);
   });
   it("translates validation failures and dynamic acceptance warnings", () => {

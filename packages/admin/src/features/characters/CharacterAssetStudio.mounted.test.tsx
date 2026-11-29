@@ -746,7 +746,7 @@ describe("Character Asset Studio bootstrap route projection", () => {
     const selectHero = [...container.querySelectorAll("button")].find((button) => button.textContent === "Select hero · next asset");
     expect(selectHero?.disabled).toBe(false);
     await act(async () => selectHero?.click());
-    await waitUntil(() => container.textContent?.includes("The exact draft asset selection is verified") === true);
+    await waitUntil(() => container.textContent?.includes("Image saved to the draft") === true);
     expect(readActiveDurableMutationIntent({ scope: `character-asset:selection:${actorId}:${data.character.id}` })).toBeNull();
     const generateChat = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Generate 1 chat image"));
     expect(generateChat).toBeDefined();
@@ -837,7 +837,7 @@ describe("Character Asset Studio bootstrap route projection", () => {
     await act(async () => select?.click());
     expect(container.textContent).not.toContain("Character editing permission is required to select an image.");
     await act(async () => bootstrapCommit.resolve({ referenceSetRevisionId: referenceSetId }));
-    await waitUntil(() => container.textContent?.includes("Identity bootstrap authority is verified") === true);
+    await waitUntil(() => container.textContent?.includes("Identity set. New images will use this portrait") === true);
     const generateHero = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Generate 1 hero image"));
     expect(generateHero, "The next image must be creatable without remounting the studio").toBeDefined();
     expect(generateHero?.disabled).toBe(false);
@@ -3061,7 +3061,7 @@ describe("Character Asset Studio bootstrap route projection", () => {
         }) === null,
     );
     expect(container.textContent).toContain(
-      "exact draft asset selection is verified",
+      "Image saved to the draft",
     );
   });
 
@@ -3352,7 +3352,7 @@ describe("Character Asset Studio bootstrap route projection", () => {
         }) === null,
     );
     expect(container.textContent).toContain(
-      "Identity bootstrap authority is verified",
+      "Identity set. New images will use this portrait",
     );
     expect(
       adminV2Request.mock.calls.some(

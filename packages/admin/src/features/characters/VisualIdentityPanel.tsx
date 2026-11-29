@@ -432,6 +432,36 @@ export function VisualIdentityPanel({
         <button className="min-h-9 underline" disabled={busy !== null} onClick={() => setDiscardOpen(true)} type="button">{t("Discard draft")}</button>
       </div> : null}
       {identity ? (
+        // INTENT: 已建立身份时首屏先给只读的「当前身份」摘要（参考脸 + 版本 + 描述），
+        // 否则本页只剩两个折叠区，运营看不出这个角色现在长什么样。
+        <section
+          aria-labelledby="current-identity-title"
+          className="rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4 sm:p-5"
+          data-testid="current-identity-summary"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="font-semibold" id="current-identity-title">{t("Current identity")}</h3>
+            <span className="text-xs text-[var(--ad-text-muted)]">
+              v{identity.version} · {identity.style} · {t("{count} reference images", { count: data.visual.activeReferenceSet?.references.length ?? 0 })}
+            </span>
+          </div>
+          <div className="mt-3 flex flex-col gap-4 sm:flex-row">
+            <div className="flex shrink-0 gap-2">
+              {(data.visual.activeReferenceSet?.references.length
+                ? data.visual.activeReferenceSet.references.slice(0, 3).map((asset) => ({ key: asset.mediaAssetId, src: asset.thumbnailUrl ?? asset.url }))
+                : data.character.imageUrl ? [{ key: "character-image", src: data.character.imageUrl }] : []
+              ).filter((item): item is { key: string; src: string } => Boolean(item.src)).map((item) => (
+                // eslint-disable-next-line @next/next/no-img-element -- 用户内容走 BFF 签名 URL，不经 next/image
+                <img alt={t("Reference face")} className="h-28 w-24 rounded-lg border border-[var(--ad-border)] object-cover" key={item.key} src={item.src} />
+              ))}
+            </div>
+            <p className="line-clamp-5 min-w-0 text-sm leading-6 text-[var(--ad-text-muted)]">
+              {identity.identityPrompt || t("No identity description recorded.")}
+            </p>
+          </div>
+        </section>
+      ) : null}
+      {identity ? (
         <details
           className="rounded-xl border border-[var(--ad-border)] bg-black/[0.015]"
           data-testid="change-look"
