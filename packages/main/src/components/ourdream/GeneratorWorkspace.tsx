@@ -3856,10 +3856,12 @@ export function GeneratorWorkspace() {
               <div aria-label="Scene ideas" className="mt-3">
                 <p className="text-[12px] text-[rgb(170,170,170)]">Pick an idea to edit, or generate with the current settings.</p>
                 <div className="mt-2 flex flex-wrap gap-2">
+                  {/* INTENT: 每条灵感都写明姿势与机位。只写场景时，参考图编辑模型会沿用身份肖像的
+                      姿势和取景（实测「厨房 + 马克杯」直接照搬了肖像里的端杯姿势）。 */}
                   {[
-                    { label: "Quiet morning", prompt: "A quiet morning in a sunlit kitchen, holding a warm mug, relaxed expression." },
-                    { label: "City walk", prompt: "Walking along a lively city street at sunset, candid smile, warm evening light." },
-                    { label: "Garden escape", prompt: "Sitting in a peaceful garden among flowers, reading a book, soft natural light." },
+                    { label: "Quiet morning", prompt: "A quiet morning in a sunlit kitchen, seen from the side at eye level, leaning on the counter by the window with both hands around a warm mug, gazing outside with a relaxed expression." },
+                    { label: "City walk", prompt: "Walking along a lively city street at sunset, full-body shot from a few steps ahead, mid-stride and glancing back with a candid smile, warm evening light." },
+                    { label: "Garden escape", prompt: "Sitting cross-legged on the grass in a peaceful garden among flowers, a book open in their lap, seen from a low side angle, soft natural light." },
                   ].map((idea) => (
                     <button
                       className="min-h-11 rounded-full border border-white/20 px-3 text-[12px] font-semibold text-white hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"

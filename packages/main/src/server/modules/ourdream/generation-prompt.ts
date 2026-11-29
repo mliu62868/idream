@@ -189,6 +189,9 @@ export function buildGenerationPrompt(input: {
   return compiled;
 }
 
+const SCENE_RECOMPOSITION_GUARD =
+  "Composition: a new photograph built for the Requested scene, with the camera angle, framing and pose that scene calls for rather than those of the reference portrait; one continuous background that is entirely the requested place, nothing carried over from the reference background; one sharp single exposure with no reflections, ghosting or blended backgrounds";
+
 function withOptionalImagePolish(mandatory: string, polish: string) {
   // 2000 is a packing target for optional polish, not a provider limit. Ordinary
   // Generator facts survive beyond it; Chat's explicit budget is checked above.
@@ -302,7 +305,11 @@ function buildImageGenerationPrompt(input: {
   // Framing, pose, lighting and visible subjects belong to the requested scene.
   // Generic portrait polish competes with those facts even when it fits the
   // text budget; preserve identity without adding a second scene direction.
-  return mandatory;
+  // INTENT: 单参考图编辑模型会照搬肖像的构图、姿势，甚至把肖像背景和新场景拼成一张
+  //   （半边长椅半边厨房）。上面那句抽象的 "overrides" 不够；具体点名机位/取景/姿势由场景
+  //   决定、背景只有一个、不许重影，模型才会重新构图。它不是新的场景方向，只约束「别照搬参考图」，
+  //   所以按可选片段打包：放不下时让位给用户写的场景 / Look（Chat 有 2000 字硬预算）。
+  return withOptionalImagePolish(mandatory, SCENE_RECOMPOSITION_GUARD);
 }
 
 /**
