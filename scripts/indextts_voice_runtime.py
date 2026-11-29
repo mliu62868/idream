@@ -26,6 +26,12 @@ RUNTIME_VERSION = "0.2.0"
 # spaced 10 ms apart. IndexTTS uses the first 15 seconds of each reference.
 MIN_REFERENCE_MS = 35
 REFERENCE_SECONDS = 15
+# INTENT: the 8-bit MLX conversion collapses into non-speech noise on long text
+#   segments. Measured 2026-11-29 on a 360-character chat reply: upstream's default
+#   120 tokens (one segment) and 60 (first segment) rendered noise that Whisper
+#   transcribes as empty; 40 rendered every sentence intelligibly. Ordinary chat
+#   replies are longer than one short segment, so this limit is not optional.
+MAX_TEXT_TOKENS_PER_SEGMENT = 40
 
 # Pin the converted weights and all data read by the offline engine, including
 # the reference encoder. A different or partial snapshot must fail readiness.
@@ -177,6 +183,7 @@ class IndexTTSVoiceRuntime:
                     emotion=PRESET_EMOTIONS.get(preset),
                     emo_alpha=intensity / 100,
                     speed=speed,
+                    max_text_tokens_per_segment=MAX_TEXT_TOKENS_PER_SEGMENT,
                 )
             except RuntimeWarning as error:
                 if not str(error).startswith("generation reached max_mel_tokens="):

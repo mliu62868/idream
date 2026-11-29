@@ -37,7 +37,7 @@ class IndexTTSVoiceRuntimeTests(unittest.TestCase):
         self.runtime.generate("Hello.", self.reference, **options)
         engine.generate.assert_called_once_with(
             "Hello.", str(self.reference.resolve()), language="auto", emotion={"happy": 1.0},
-            emo_alpha=0.5, speed=1.2,
+            emo_alpha=0.5, speed=1.2, max_text_tokens_per_segment=40,
         )
         engine._reference_cache[str(self.reference)] = engine.cache = {"speaker": "old"}
         self.runtime.generate("Again.", self.reference, **options)
