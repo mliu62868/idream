@@ -10,7 +10,7 @@ export const PLATFORM_VOICE_DEFAULTS_HREF = "/admin/ops/profiles?tab=voice";
 /** 角色工作区的深链；tab 取值与 characterWorkspaceTabFromSearch 保持一致。 */
 export function characterWorkspaceTabHref(
   characterId: string,
-  tab: "voice" | "assets" | "video",
+  tab: "voice" | "chat",
 ) {
   return `/admin/characters/${encodeURIComponent(characterId)}?tab=${tab}`;
 }

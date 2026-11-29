@@ -212,7 +212,7 @@ describe("Character workspace details", () => {
     await waitUntil(() => container.querySelector("#character-tab-project") !== null, "tab bar");
     const groups = [...container.querySelectorAll<HTMLElement>('[data-testid^="character-tab-group-"]')];
     expect(groups.map((group) => [...group.querySelectorAll('[role="tab"]')].map((tab) => tab.id.replace("character-tab-", ""))))
-      .toEqual([["project"], ["soul", "visual", "voice"], ["assets", "video"], ["release", "monitor"]]);
+      .toEqual([["project"], ["soul", "visual", "voice"], ["assets", "video", "chat"], ["release", "monitor"]]);
     expect(groups.slice(1).map((group) => group.querySelector("span")?.textContent)).toEqual(["Setup", "Assets", "Go live"]);
     expect(container.querySelector("#character-tab-visual")?.getAttribute("aria-describedby")).toBe("character-tab-group-settings");
     const optgroups = [...container.querySelectorAll("select optgroup")].map((group) => group.getAttribute("label"));

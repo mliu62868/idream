@@ -14,6 +14,7 @@ const characterWorkspaceTabLabels: Record<Tab, string> = {
   visual: "Appearance & identity",
   assets: "Images",
   video: "Videos",
+  chat: "Chat media library",
   voice: "Voice",
   release: "Release and preview",
   monitor: "Live monitoring",
@@ -40,7 +41,7 @@ export const characterWorkspaceAreaTabs: Record<
 > = {
   overview: ["project"],
   settings: ["soul", "visual", "voice"],
-  assets: ["assets", "video"],
+  assets: ["assets", "video", "chat"],
   launch: ["release", "monitor"],
 };
 

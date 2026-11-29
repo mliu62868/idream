@@ -178,9 +178,8 @@ describe("Character media availability", () => {
         />
       ));
     });
-    await waitUntil(() => container.querySelector('[aria-label="Chat media library"]')?.textContent
-      ?.includes("No chat media in this view.") === true);
-    expect(container.querySelector('[aria-label="Chat media library"] [role="alert"]')).toBeNull();
+    const librarySection = kind === "images" ? "Character image library" : "Character video library";
+    await waitUntil(() => container.querySelector(`[aria-label="${librarySection}"]`) !== null);
   }
 
   async function renderPlacement() {

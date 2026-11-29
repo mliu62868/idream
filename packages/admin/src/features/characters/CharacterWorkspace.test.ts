@@ -39,11 +39,11 @@ describe("Character production entry", () => {
     expect(characterWorkspaceAreaTabs).toEqual({
       overview: ["project"],
       settings: ["soul", "visual", "voice"],
-      assets: ["assets", "video"],
+      assets: ["assets", "video", "chat"],
       launch: ["release", "monitor"],
     });
     expect(CHARACTER_WORKSPACE_TABS).toEqual([
-      "project", "soul", "visual", "voice", "assets", "video", "release", "monitor",
+      "project", "soul", "visual", "voice", "assets", "video", "chat", "release", "monitor",
     ]);
     expect([...CHARACTER_WORKSPACE_TABS].sort()).toEqual([...characterWorkspaceTabs].sort());
     expect(characterWorkspaceAreaForTab("project")).toBe("overview");

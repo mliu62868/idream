@@ -615,8 +615,7 @@ describe("Character release history empty state", () => {
     expect([...notice.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
       "/admin/characters/character-fixture?tab=voice",
       "/admin/ops/profiles?tab=voice",
-      "/admin/characters/character-fixture?tab=assets",
-      "/admin/characters/character-fixture?tab=video",
+      "/admin/characters/character-fixture?tab=chat",
     ]);
     expect(notice.querySelector("button")).toBeNull();
     expect(request).not.toHaveBeenCalled();

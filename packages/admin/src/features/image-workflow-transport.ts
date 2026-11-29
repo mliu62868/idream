@@ -13,6 +13,7 @@ export const characterWorkspaceTabs = [
   "visual",
   "assets",
   "video",
+  "chat",
   "voice",
   "release",
   "monitor",

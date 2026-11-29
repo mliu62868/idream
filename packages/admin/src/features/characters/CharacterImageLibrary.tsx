@@ -20,8 +20,7 @@ import { readActiveDurableMutationIntent } from "@/lib/durable-mutation-intent";
 import { ADMIN_WORKSPACE_REFRESH_EVENT } from "@/features/workspace-refresh";
 import { CharacterAssetStudio } from "./CharacterAssetStudio";
 import type { CharacterAssetProjectMutation } from "./character-asset-studio-authority";
-import { CharacterChatLibrary, type CharacterChatLibrarySource } from "./CharacterChatLibrary";
-import { chatPackImageProfiles } from "./chat-pack-options";
+import type { CharacterChatLibrarySource } from "./CharacterChatLibrary";
 import { operatorReasonOrDefault, CHARACTER_LIBRARY_ARCHIVE_DEFAULT_REASON } from "./character-library-archive";
 import { characterAssetPurposeLabel, characterAssetPurposes, purposeConfig, type CharacterAssetPurpose } from "./character-asset-studio-authority";
 import { draftImageSelectionFrozen, useCharacterDraftImageSelection } from "./useCharacterDraftImageSelection";
@@ -38,9 +37,10 @@ type CharacterImageLibraryProps = {
   canReadProduction: boolean;
   canCreate: boolean;
   canArchive: boolean;
-  canPublish?: boolean;
   placements?: ReactNode;
   onContinue: (tab: "visual" | "release") => void;
+  /** Opens this image in the Chat media library tab. */
+  onSetUpChatContent?: (source: CharacterChatLibrarySource) => void;
   onProjectReload: () => Promise<void>;
   commitProjectMutation: CharacterAssetProjectMutation;
 };
@@ -56,16 +56,14 @@ export function CharacterImageLibrary({
   canReadProduction,
   canCreate,
   canArchive,
-  canPublish = false,
   placements,
   onContinue,
+  onSetUpChatContent,
   onProjectReload,
   commitProjectMutation,
 }: CharacterImageLibraryProps) {
   const { locale, t } = useAdminI18n();
   const [assets, setAssets] = useState<CharacterImageSourceAsset[]>([]);
-  const [chatSource, setChatSource] = useState<CharacterChatLibrarySource | null>(null);
-  const [chatLibraryOpen, setChatLibraryOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [archiveSelection, setArchiveSelection] = useState<ReadonlySet<string>>(() => new Set());
@@ -402,29 +400,6 @@ export function CharacterImageLibrary({
       {!incomplete ? creator : null}
       {placements}
 
-      {canReadProduction ? (
-        <details
-          className="rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)]"
-          onToggle={(event) => setChatLibraryOpen(event.currentTarget.open)}
-          open={chatLibraryOpen || chatSource !== null}
-        >
-          <summary className="cursor-pointer px-4 py-3 text-sm font-semibold sm:px-5">
-            {t("Chat media library")}
-          </summary>
-          <div className="border-t border-[var(--ad-border)] p-4 sm:p-5">
-            <CharacterChatLibrary
-              characterId={data.character.id}
-              mediaType="image"
-              canWrite={canCreate}
-              canPublish={canPublish}
-              source={chatSource}
-              onCloseSource={() => setChatSource(null)}
-              packProfiles={chatPackImageProfiles(data)}
-            />
-          </div>
-        </details>
-      ) : null}
-
       <section aria-busy={loading} aria-label={t("Character image library")}>
         {/* SPEC: Only a successful read can establish an empty library. */}
         {loading && assets.length === 0 ? (
@@ -511,7 +486,7 @@ export function CharacterImageLibrary({
                     </div>
                   ) : null}
                   <div className="mt-3 flex items-center gap-2">
-                    {canReadProduction ? <WorkspaceButton onClick={() => setChatSource({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
+                    {canReadProduction && onSetUpChatContent ? <WorkspaceButton onClick={() => onSetUpChatContent({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
                     {canArchive ? (
                       <>
                         <button

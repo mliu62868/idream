@@ -73,9 +73,7 @@ export function ImmediateChangesNotice({ data }: { data: CharacterWorkspaceDetai
           <dd className="mt-0.5 pl-6">
             {t("Use in chat and Withdraw from chat change what live chats can send right away.")}
             <span className="mt-1 block text-xs">
-              <Link className={linkClass} href={characterWorkspaceTabHref(data.character.id, "assets")}>{t("Open image chat media")}</Link>
-              {" · "}
-              <Link className={linkClass} href={characterWorkspaceTabHref(data.character.id, "video")}>{t("Open video chat media")}</Link>
+              <Link className={linkClass} href={characterWorkspaceTabHref(data.character.id, "chat")}>{t("Open chat media library")}</Link>
             </span>
           </dd>
         </div>

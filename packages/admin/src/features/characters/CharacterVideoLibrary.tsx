@@ -2,7 +2,7 @@
 
 import type { ChangeEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { characterVideoProductionRecipe, type CharacterWorkspaceDetail } from "@idream/shared/admin";
+import type { CharacterWorkspaceDetail } from "@idream/shared/admin";
 import { Loader2, Search, Trash2, Upload, Video, WandSparkles, X } from "lucide-react";
 import { apiGet } from "@/components/admin/api";
 import { useAdminI18n } from "@/components/admin/i18n";
@@ -22,8 +22,7 @@ import {
   CharacterVideoStudio,
   type RunCommittedMutation,
 } from "./CharacterVideoStudio";
-import { characterVideoSourceOptions } from "./character-video-sources";
-import { CharacterChatLibrary, type CharacterChatLibrarySource } from "./CharacterChatLibrary";
+import type { CharacterChatLibrarySource } from "./CharacterChatLibrary";
 import { operatorReasonOrDefault, CHARACTER_LIBRARY_ARCHIVE_DEFAULT_REASON } from "./character-library-archive";
 
 type CharacterVideoLibraryProps = {
@@ -34,8 +33,9 @@ type CharacterVideoLibraryProps = {
   canImport: boolean;
   canCreate: boolean;
   canArchive: boolean;
-  canPublish?: boolean;
   onCreateImage: () => void;
+  /** Opens this video in the Chat media library tab. */
+  onSetUpChatContent?: (source: CharacterChatLibrarySource) => void;
   onProjectReload: () => Promise<void>;
   runCommittedMutation: RunCommittedMutation;
 };
@@ -48,15 +48,14 @@ export function CharacterVideoLibrary({
   canImport,
   canCreate,
   canArchive,
-  canPublish = false,
   onCreateImage,
+  onSetUpChatContent,
   onProjectReload,
   runCommittedMutation,
 }: CharacterVideoLibraryProps) {
   const { t } = useAdminI18n();
   const [assets, setAssets] = useState<ContentAsset[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [chatSource, setChatSource] = useState<CharacterChatLibrarySource | null>(null);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -276,11 +275,6 @@ export function CharacterVideoLibrary({
         </section>
       ) : null}
 
-      {canReadProduction ? <CharacterChatLibrary characterId={data.character.id} mediaType="video"
-        canWrite={canImport} canPublish={canPublish} source={chatSource} onCloseSource={() => setChatSource(null)}
-        packProfiles={[{ key: characterVideoProductionRecipe.profileKey, label: characterVideoProductionRecipe.modelLabel }]}
-        packSources={characterVideoSourceOptions(data)} /> : null}
-
       <section aria-busy={loading} aria-label={t("Character video library")}>
         {/* SPEC: Only a successful read can establish an empty library. */}
         {loading && assets.length === 0 ? (
@@ -316,7 +310,7 @@ export function CharacterVideoLibrary({
                     <p className="text-sm font-semibold">{t(asset.sourceJob ? "Generated" : "Imported")}</p>
                     <p className="mt-0.5 truncate text-[11px] text-[var(--ad-text-muted)]">{asset.id}</p>
                   </div>
-                  {canReadProduction ? <WorkspaceButton onClick={() => setChatSource({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
+                  {canReadProduction && onSetUpChatContent ? <WorkspaceButton onClick={() => onSetUpChatContent({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
                   {canArchive ? (
                     <button
                       aria-label={t("Remove video from library")}

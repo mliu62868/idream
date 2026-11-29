@@ -38,20 +38,20 @@ describe.each(["image", "video"] as const)("real %s library to chat editor inter
     get.mockResolvedValue({ items: [{ ...source, type: "video", platformStatus: "generated", sourceJob: null, tags: [] }], nextCursor: null });
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
-  it("loads the clicked source and opens the real child editor", async () => {
+  it("hands the clicked source to the Chat media library tab", async () => {
     const data = characterWorkspaceDetail({ visual: { identityBootstrap: { allowed: false } } });
+    const onSetUpChatContent = vi.fn();
     await act(async () => root.render(<StrictMode><AdminI18nProvider locale="en">{mediaType === "image"
-      ? <CharacterImageLibrary actorId="operator" data={data} canRead canReadProduction canCreate canPublish canArchive={false} onContinue={() => undefined} onProjectReload={async () => undefined} commitProjectMutation={async ({ commit }) => ({ result: await commit(), refreshed: true })} />
-      : <CharacterVideoLibrary actorId="operator" data={data} canRead canReadProduction canCreate canImport canPublish canArchive={false} onCreateImage={() => undefined} onProjectReload={async () => undefined} runCommittedMutation={async ({ commit }) => ({ result: await commit(), refreshed: true })} />
+      ? <CharacterImageLibrary actorId="operator" data={data} canRead canReadProduction canCreate canArchive={false} onContinue={() => undefined} onSetUpChatContent={onSetUpChatContent} onProjectReload={async () => undefined} commitProjectMutation={async ({ commit }) => ({ result: await commit(), refreshed: true })} />
+      : <CharacterVideoLibrary actorId="operator" data={data} canRead canReadProduction canCreate canImport canArchive={false} onCreateImage={() => undefined} onSetUpChatContent={onSetUpChatContent} onProjectReload={async () => undefined} runCommittedMutation={async ({ commit }) => ({ result: await commit(), refreshed: true })} />
     }</AdminI18nProvider></StrictMode>));
     await waitUntil(() => [...container.querySelectorAll("button")].some(button => button.textContent === "Set up chat content"));
     const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Set up chat content")!;
     expect(button.disabled).toBe(false);
     await act(async () => button.click());
-    await waitUntil(() => request.mock.calls.some(([path]) => new URL(path, "http://admin.test").searchParams.get("sourceAssetId") === source.id));
-    await waitUntil(() => !!container.querySelector('[aria-label="Chat description editor"]'));
-    expect(container.querySelector('[aria-label="Chat description editor"] textarea')).not.toBeNull();
-    expect(request.mock.calls.filter(([path]) => new URL(path, "http://admin.test").searchParams.get("sourceAssetId") === source.id)).toHaveLength(1);
+    expect(onSetUpChatContent).toHaveBeenCalledWith({ id: source.id, url: source.url, thumbnailUrl: null });
+    // The libraries no longer embed the chat editor; it lives in its own tab.
+    expect(container.querySelector('[aria-label="Chat media library"]')).toBeNull();
   });
 
   it("opens chat content from the full Character workspace with its real ancestor handlers", async () => {
@@ -72,5 +72,8 @@ describe.each(["image", "video"] as const)("real %s library to chat editor inter
     await act(async () => button.click());
     await waitUntil(() => request.mock.calls.some(([path]) => new URL(path, "http://admin.test").searchParams.get("sourceAssetId") === source.id));
     await waitUntil(() => !!container.querySelector('[aria-label="Chat description editor"]'));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("chat");
+    expect(container.querySelector('#character-tab-chat')?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector('[aria-label="Chat media type"] [aria-pressed="true"]')?.textContent).toBe(mediaType === "image" ? "Images" : "Videos");
   });
 });

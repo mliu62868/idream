@@ -55,6 +55,8 @@ import { CharacterContentSettings } from "./CharacterContentSettings";
 import { VisualIdentityPanel } from "./VisualIdentityPanel";
 import { PreviewDiff } from "./PreviewDiff";
 import { CharacterImageLibrary } from "./CharacterImageLibrary";
+import { CharacterChatMediaPanel, type CharacterChatMediaType } from "./CharacterChatMediaPanel";
+import type { CharacterChatLibrarySource } from "./CharacterChatLibrary";
 import { CharacterPlacementEditor } from "./CharacterPlacementEditor";
 import { ReleasePanel } from "./ReleasePanel";
 import { MonitorPanel } from "./MonitorPanel";
@@ -290,6 +292,14 @@ function CharacterDetail({
     selectTab,
     onWorkspaceLinkClick,
   } = useCharacterWorkspaceTabRoute({ id, data, journal });
+  // 「设置聊天内容」从图片 / 视频库带着所选素材跳到「聊天素材库」tab。
+  const [chatMediaType, setChatMediaType] = useState<CharacterChatMediaType>("image");
+  const [chatSource, setChatSource] = useState<CharacterChatLibrarySource | null>(null);
+  const openChatSource = (mediaType: CharacterChatMediaType, source: CharacterChatLibrarySource) => {
+    setChatMediaType(mediaType);
+    setChatSource(source);
+    selectTab("chat");
+  };
   const load = useCallback(async () => {
     const request = requestGate.current.begin();
     setLoading(true);
@@ -874,7 +884,6 @@ function CharacterDetail({
           <div id="character-image-studio">
             <CharacterImageLibrary
               actorId={actorId}
-              canPublish={guardedPermissions.publishRelease}
               canArchive={guardedPermissions.archiveAssets}
               canCreate={guardedPermissions.createAssets && guardedPermissions.writeProject}
               canRead={permissions.readImages}
@@ -890,6 +899,7 @@ function CharacterDetail({
                   runCommittedMutation={runCommittedMutation}
                 />
               }
+              onSetUpChatContent={writesLocked ? undefined : (source) => openChatSource("image", source)}
               onContinue={(next) => {
                 selectTab(next);
                 if (next === "release") {
@@ -905,7 +915,6 @@ function CharacterDetail({
         ) : tab === "video" ? (
           <CharacterVideoLibrary
             actorId={actorId}
-            canPublish={guardedPermissions.publishRelease}
             canArchive={guardedPermissions.archiveAssets}
             canCreate={guardedPermissions.createAssets}
             canImport={
@@ -915,8 +924,23 @@ function CharacterDetail({
             canReadProduction={permissions.readProduction}
             data={data}
             onCreateImage={() => selectTab("assets")}
+            onSetUpChatContent={writesLocked ? undefined : (source) => openChatSource("video", source)}
             onProjectReload={reloadProject}
             runCommittedMutation={runCommittedMutation}
+          />
+        ) : tab === "chat" ? (
+          <CharacterChatMediaPanel
+            canPublish={guardedPermissions.publishRelease}
+            canRead={permissions.readProduction}
+            canWrite={guardedPermissions.createAssets && guardedPermissions.writeProject}
+            data={data}
+            mediaType={chatMediaType}
+            onCloseSource={() => setChatSource(null)}
+            onMediaTypeChange={(next) => {
+              setChatMediaType(next);
+              setChatSource(null);
+            }}
+            source={chatSource}
           />
         ) : tab === "voice" ? (
           <CharacterVoicePanel
