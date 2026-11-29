@@ -267,7 +267,7 @@ describe("bulk execution", () => {
   it("creates images through the durable Run protocol, one scope per image", async () => {
     const detail = {
       character: { id: "a" },
-      preview: { draft: { appearance: { referenceDirection: "Warm light in a quiet studio" } } },
+      preview: { draft: { appearance: { referenceDirection: "Warm light in a quiet studio", identityAnchor: "A night-shift nurse" } } },
       visual: {
         identityBootstrap: { allowed: false },
         readiness: { ready: true },
@@ -287,7 +287,7 @@ describe("bulk execution", () => {
     expect(options.scope).toBe("character-bulk-run:actor:a:character_hero");
     expect(options.draft()).toMatchObject({
       purpose: "character_hero",
-      brief: expect.stringContaining("Warm light in a quiet studio"),
+      brief: expect.stringMatching(/^Wide cinematic shot of .* as a night-shift nurse, inside /),
       targetId: "a",
       profileId: "profile-1",
       count: 1,
@@ -295,6 +295,7 @@ describe("bulk execution", () => {
       referenceAssetIds: [],
       bootstrapIdentity: false,
     });
+    expect(options.draft().brief).not.toContain("Warm light in a quiet studio");
     createOrRecoverMissingCharacterImage.mockResolvedValue({ result: { state: "skipped", skip: { reason: "candidate_available", assetId: "existing" } }, intent: null });
     await expect(run(task("a", 0, "character_hero"))).resolves.toEqual({ state: "succeeded", message: "A selectable image already covers this placement." });
     createOrRecoverMissingCharacterImage.mockResolvedValue({ result: { state: "pending", receipt: {} }, intent: null });

@@ -180,7 +180,7 @@ export function bulkGenerationRequest(
     bootstrapIdentity: false,
     ...(orientation ? { orientation } : {}),
     count: 1,
-    brief: defaultCharacterImageBrief(purpose, name, detail.preview.draft.appearance.referenceDirection),
+    brief: defaultCharacterImageBrief(purpose, name, detail.preview.draft.appearance),
     consistencyMode: "strict" as const,
     priority: "normal" as const,
     reason: "Fill a missing image from the Character list",

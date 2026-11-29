@@ -289,18 +289,24 @@ function isDefinitiveRejection(cause: unknown) {
 export function defaultCharacterImageBrief(
   purpose: "character_cover" | "character_hero" | "character_chat",
   name: string,
-  referenceDirection?: unknown,
+  appearance?: unknown,
 ) {
-  const framing = purpose === "character_cover"
-    ? `Head-and-shoulders portrait of ${name}, with the face in sharp focus.`
-    : purpose === "character_hero"
-      ? `Wide, cinematic environmental shot of ${name}, waist-up or full-body, placed in a real setting that fits who they are, with depth and atmosphere around the subject.`
-      : `Candid, natural moment of ${name} in an everyday setting that fits who they are, relaxed pose, making eye contact as if starting a conversation.`;
-  const direction = typeof referenceDirection === "string" ? referenceDirection.trim() : "";
-  // INTENT: 视觉方向是为第一张肖像写的（常含「头肩特写、干净背景」）。原样拼进 hero / chat
-  // 会压过展示位取景，三张图生成出同一张证件照；非封面位只借它的光线与氛围。
-  const scene = purpose === "character_cover"
-    ? direction || "Use soft natural light and a clean, unobtrusive background."
-    : `Do not reuse the plain studio backdrop or pose of the identity portrait.${direction ? ` Borrow only the lighting and mood from the visual direction, not its framing or background: ${direction}` : ""}`;
-  return `${framing} Show exactly one person. ${scene}`.slice(0, 2_000).trim();
+  const field = (key: "referenceDirection" | "identityAnchor") => {
+    const value = appearance && typeof appearance === "object" ? (appearance as Record<string, unknown>)[key] : undefined;
+    return typeof value === "string" ? value.trim().replace(/[.\s]+$/, "") : "";
+  };
+  if (purpose === "character_cover") {
+    const direction = field("referenceDirection");
+    return `Head-and-shoulders portrait of ${name}, with the face in sharp focus. Show exactly one person. ${direction ? `${direction}.` : "Use soft natural light and a clean, unobtrusive background."}`.slice(0, 2_000).trim();
+  }
+  // INTENT: hero / chat 用单张身份肖像做参考的编辑模型，提示里一旦出现「头肩特写、干净背景」
+  //   （视觉方向原文）或只有「换个场景」这类否定/抽象说法，就会原样复刻证件照构图。实测有效的是
+  //   具体的人物身份（一句话外观里的职业/处境）+ 具体的姿态与机位变化，所以这里不再带视觉方向。
+  const anchor = field("identityAnchor");
+  const who = anchor ? `${name} in the middle of an ordinary day as ${anchor.charAt(0).toLowerCase()}${anchor.slice(1)}` : `${name} in the middle of an ordinary day`;
+  const scene = purpose === "character_hero"
+    ? `Wide cinematic shot of ${who}, inside the place where that life happens, with its furniture, tools and practical lights around them. Seated at the work in front of them, seen from the side at a three-quarter angle, both hands busy, eyes on the task rather than the camera, placed on the left third of the frame.`
+    : `Candid phone photo of ${who}, inside the place where that life happens, surrounded by its everyday objects. Seated, body turned three-quarters away from the camera, one hand busy with something, glancing back at the camera with a small smile. Half-body, slightly off-center, natural light from the scene.`;
+  // 「单次曝光、无反射」：夜景窗户场景实测会出现第二张半透明人脸的重影。
+  return `${scene} A different pose, angle, outfit and background from the identity portrait. One sharp single exposure with no reflections, ghosting or double exposure. Show exactly one person.`.slice(0, 2_000).trim();
 }

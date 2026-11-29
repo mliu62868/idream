@@ -57,6 +57,12 @@ const nextConfig: NextConfig = {
     ? { typescript: { tsconfigPath: isolatedTsconfigPath } }
     : {}),
   allowedDevOrigins: ["127.0.0.1"],
+  // INTENT: webpack dev 默认 60s 不访问就卸载路由，下次请求要重编译 ~35s。Gen worker 调
+  //   内部路由（transport 记录 10s 超时、source snapshot 60s）的间隔常超过 60s，于是图片
+  //   生成以 "The operation timed out" / preparation_failed 失败。PM2 开发拓扑里常驻编译结果。
+  ...(sourceDevelopment
+    ? { onDemandEntries: { maxInactiveAge: 24 * 60 * 60 * 1000, pagesBufferLength: 1_000 } }
+    : {}),
   // SPEC: 全站响应带基础安全头。
   // INTENT: 这些头原本写在包根的 proxy.ts 里，但 app 在 src/ 下，Next 只认与 app 同级的
   //   proxy，自 monorepo 迁移起它从未执行过。静态头放在这里不需要额外的请求期运行时；

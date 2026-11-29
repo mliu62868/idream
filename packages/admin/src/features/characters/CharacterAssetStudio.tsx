@@ -146,15 +146,15 @@ export function CharacterAssetStudio({
     : [], [activePurpose, runPages, selectedRun]);
   const activeRuns = runPages.purpose === activePurpose ? runPages.active : [];
   const historyCursor = runPages.purpose === activePurpose ? runPages.cursor : null;
-  const referenceDirection = data.preview.draft.appearance.referenceDirection;
+  const appearance = data.preview.draft.appearance;
   // Preserve the author's scene across placements while varying the framing.
   const [briefs, setBriefs] = useState<Record<CharacterAssetPurpose, string>>(
     () => ({
       character_cover: data.visual.identityBootstrap.allowed
         ? `Create the first definitive portrait of ${subject.name} from the approved visual direction. This portrait will define the identity for future images.`
-        : defaultCharacterImageBrief("character_cover", subject.name, referenceDirection),
-      character_hero: defaultCharacterImageBrief("character_hero", subject.name, referenceDirection),
-      character_chat: defaultCharacterImageBrief("character_chat", subject.name, referenceDirection),
+        : defaultCharacterImageBrief("character_cover", subject.name, appearance),
+      character_hero: defaultCharacterImageBrief("character_hero", subject.name, appearance),
+      character_chat: defaultCharacterImageBrief("character_chat", subject.name, appearance),
       ...(savedCreateRequest ? { [savedCreateRequest.purpose]: savedCreateRequest.brief } : {}),
     }),
   );
