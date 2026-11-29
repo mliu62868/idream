@@ -287,7 +287,7 @@ describe("bulk execution", () => {
     expect(options.scope).toBe("character-bulk-run:actor:a:character_hero");
     expect(options.draft()).toMatchObject({
       purpose: "character_hero",
-      brief: expect.stringMatching(/^Wide cinematic shot of .* as a night-shift nurse, inside /),
+      brief: expect.stringMatching(/^Wide cinematic shot of .*, a night-shift nurse, in the middle of an ordinary day, inside /),
       targetId: "a",
       profileId: "profile-1",
       count: 1,

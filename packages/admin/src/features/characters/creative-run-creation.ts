@@ -303,7 +303,9 @@ export function defaultCharacterImageBrief(
   //   （视觉方向原文）或只有「换个场景」这类否定/抽象说法，就会原样复刻证件照构图。实测有效的是
   //   具体的人物身份（一句话外观里的职业/处境）+ 具体的姿态与机位变化，所以这里不再带视觉方向。
   const anchor = field("identityAnchor");
-  const who = anchor ? `${name} in the middle of an ordinary day as ${anchor.charAt(0).toLowerCase()}${anchor.slice(1)}` : `${name} in the middle of an ordinary day`;
+  // 同位语而非 "as …"：真实数据里一句话外观常无冠词（"Composed late-night host"）、是纯外貌描述或中文，
+  //   "as composed host" 在运营可见的默认 brief 里读起来不通顺。
+  const who = anchor ? `${name}, ${anchor.charAt(0).toLowerCase()}${anchor.slice(1)}, in the middle of an ordinary day` : `${name} in the middle of an ordinary day`;
   const scene = purpose === "character_hero"
     ? `Wide cinematic shot of ${who}, inside the place where that life happens, with its furniture, tools and practical lights around them. Seated at the work in front of them, seen from the side at a three-quarter angle, both hands busy, eyes on the task rather than the camera, placed on the left third of the frame.`
     : `Candid phone photo of ${who}, inside the place where that life happens, surrounded by its everyday objects. Seated, body turned three-quarters away from the camera, one hand busy with something, glancing back at the camera with a small smile. Half-body, slightly off-center, natural light from the scene.`;
