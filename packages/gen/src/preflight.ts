@@ -20,7 +20,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { characterVideoProductionRecipes } from "@idream/shared";
+import { characterVideoProductionRecipes, comfyUiModalityForVideoRecipe } from "@idream/shared";
 import { env } from "./env";
 import { attestLocalComfyUiModelRoot, attestPinnedModelAssets } from "./model-asset-attestation";
 import {
@@ -85,10 +85,12 @@ async function availableFiles(base: string, node: string, slot: string): Promise
 async function main() {
   // INTENT: probe the same modality-specific authorities the workers use. A
   // green video runner cannot stand in for an unreachable image runner.
+  // H3 joins only when its runner is opted in; it is explicit-only and disabled
+  // otherwise, so an absent 8190 listener is the intended state, not a fault.
   const runnerBases = new Set([
     env.COMFYUI_IMAGE_API_URL,
     env.COMFYUI_VIDEO_API_URL,
-    env.COMFYUI_H3_API_URL,
+    ...(env.COMFYUI_H3_ENABLED ? [env.COMFYUI_H3_API_URL] : []),
   ]);
   const dir = env.GEN_WORKFLOW_DIR;
 
@@ -135,6 +137,7 @@ async function main() {
       workflowKey: descriptor.workflowKey ?? "",
       capabilities: descriptor.capabilities ?? [],
     });
+    if (runner === "video-h3" && !env.COMFYUI_H3_ENABLED) continue;
     const base = runner === "image"
       ? env.COMFYUI_IMAGE_API_URL
       : runner === "video-h3"
@@ -212,6 +215,7 @@ async function main() {
   if (env.VIDEO_PROVIDER === "backend") {
     const pinnedModelAssets: Array<{ path: string; sha256: string }> = [];
     for (const recipe of characterVideoProductionRecipes) {
+      if (comfyUiModalityForVideoRecipe(recipe) === "h3" && !env.COMFYUI_H3_ENABLED) continue;
       pinnedModelAssets.push(...recipe.modelAssets);
     }
     const attestation = await attestPinnedModelAssets({

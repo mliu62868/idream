@@ -208,6 +208,14 @@ export const env = {
   get COMFYUI_H3_API_URL(): string {
     return comfyUiEndpoint(process.env, "h3");
   },
+  /**
+   * H3 is explicit-only and published disabled since 2026-11-29; its runner is
+   * started only with COMFYUI_ENABLE_H3=1 (scripts/comfyui-ecosystem.config.cjs).
+   * Readiness must not require a runner the operator deliberately left off.
+   */
+  get COMFYUI_H3_ENABLED(): boolean {
+    return process.env.COMFYUI_ENABLE_H3 === "1";
+  },
   /** Cross-worker file lease; one Apple GPU/unified-memory job runs at a time. */
   get ACCELERATOR_LOCK_PATH(): string {
     return process.env.GEN_ACCELERATOR_LOCK_PATH ??

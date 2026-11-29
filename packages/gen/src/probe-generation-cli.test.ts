@@ -81,7 +81,8 @@ describe("generation launch probe CLIs", () => {
 
       expect(result.status).toBe(1);
       expect(result.stdout).toContain("FAIL  (video model bytes)");
-      expect(result.stdout).toContain("11 pinned model bytes checked");
+      // Only RedGraft's five assets: H3's six are attested only with COMFYUI_ENABLE_H3=1.
+      expect(result.stdout).toContain("5 pinned model bytes checked");
     } finally {
       const exited = once(server, "exit");
       server.kill();

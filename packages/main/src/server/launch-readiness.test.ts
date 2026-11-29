@@ -4537,22 +4537,22 @@ describe("launch readiness", () => {
     );
   });
 
-  it("qualifies the default H3 route when optional RedGraft is unpublished", () => {
+  it("qualifies the default RedGraft route when optional H3 is unpublished", () => {
     const report = assessLaunchReadiness({
       env: {
         ...productionEnv,
-        VIDEO_GENERATION_PROBE_REPORT: undefined,
-        GENERATION_VIDEO_PERSISTENCE_PROBE_REPORT: undefined,
+        VIDEO_H3_GENERATION_PROBE_REPORT: undefined,
+        GENERATION_VIDEO_H3_PERSISTENCE_PROBE_REPORT: undefined,
       },
       imagePipelineProbe: passingImageProbe(),
-      videoH3GenerationProbe: passingH3VideoProbe(),
-      videoH3GenerationPersistenceProbe: passingGenerationPersistenceProbe("video", {
+      videoGenerationProbe: passingVideoProbe(),
+      videoGenerationPersistenceProbe: passingGenerationPersistenceProbe("video", {
         profileKey: characterVideoProductionRecipe.profileKey, workflowKey: characterVideoProductionRecipe.workflowKey,
         profileVersion: characterVideoProductionRecipe.recipeVersion,
         workflowVersion: characterVideoProductionRecipe.workflowVersion,
       }),
-      videoGenerationProbe: null,
-      videoGenerationPersistenceProbe: null,
+      videoH3GenerationProbe: null,
+      videoH3GenerationPersistenceProbe: null,
       ageVerificationProbe: passingAgeProbe(),
       blobStorageProbe: passingBlobProbe(),
       chatModelProbe: passingChatProbe(),

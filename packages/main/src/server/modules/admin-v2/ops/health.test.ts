@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { serviceState, videoRouteProbe } from "./health";
+import { probedVideoModalities, serviceState, videoRouteProbe } from "./health";
+import { PRODUCTION_H3_VIDEO_PROFILE } from "@/server/modules/generation/production-video-profile";
 
 describe("serviceState", () => {
   it("is down whenever the live probe fails, whatever the traffic says", () => {
@@ -50,5 +51,18 @@ describe("videoRouteProbe", () => {
       detail: null,
       optionalRouteDown: false,
     });
+  });
+});
+
+describe("probedVideoModalities", () => {
+  const h3 = { ...PRODUCTION_H3_VIDEO_PROFILE, mode: "video", convertedModelPath: null, enabled: true, status: "active" };
+
+  it("always probes the default RedGraft route and skips a retired H3 runner", () => {
+    expect(probedVideoModalities([])).toEqual(["video"]);
+    expect(probedVideoModalities([{ ...h3, enabled: false }])).toEqual(["video"]);
+  });
+
+  it("probes H3 again once an enabled H3 publication can dispatch to it", () => {
+    expect(probedVideoModalities([h3])).toEqual(["video", "h3"]);
   });
 });

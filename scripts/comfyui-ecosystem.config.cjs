@@ -37,6 +37,11 @@ module.exports = {
   apps: [
     runner("video", "8188", 35 * 60 * 1_000),
     runner("image", "8189", 10 * 60 * 1_000),
-    runner("video-h3", "8190", 35 * 60 * 1_000),
+    // H3 Mystic is explicit-only and its profile is published disabled since
+    // 2026-11-29 (RedGraft LTX is the default video route). Its runner pins a
+    // second resident video model, so it starts only when explicitly opted in.
+    ...(process.env.COMFYUI_ENABLE_H3 === "1"
+      ? [runner("video-h3", "8190", 35 * 60 * 1_000)]
+      : []),
   ],
 };

@@ -21,11 +21,12 @@ export const creativeRunAttachIncidentRequestSchema = z.object({
 
 export const characterRouteEvaluationMatrixSchemaVersion =
   "character-identity-v1";
-// SPEC: H3 Mystic is the default pinned video recipe; LTX keeps its own contract.
+// SPEC: H3 Mystic is an explicit-only pinned video recipe; RedGraft LTX is the default
+// (product decision 2026-11-29: H3 V5 quality unqualified, ~3x slower than LTX).
 // INTENT: H3's trained frame grid starts at 124 frames, so the request remains
 // the integer five-second contract while output verification uses 124 / 24.
 export const minimaxH3VideoProductionRecipe = {
-  recipeVersion: 6,
+  recipeVersion: 7,
   profileKey: "profile_video_h3_v1",
   modelLabel: "MiniMax H3 Mystic V5",
   runner: "comfyui",
@@ -74,7 +75,7 @@ export const minimaxH3VideoProductionRecipe = {
   requiredEntitlement: "video_generation",
   concurrencyLimit: 1,
   rolloutPercent: 100,
-  explicitSelectionOnly: false,
+  explicitSelectionOnly: true,
   capabilities: [
     "video",
     "img2video",
@@ -85,7 +86,7 @@ export const minimaxH3VideoProductionRecipe = {
   evaluatorDimensions: ["artifact", "identity", "intent"],
 } as const;
 
-// SPEC: RedGraft remains the explicit route for variable video options and sequences.
+// SPEC: RedGraft is the default video route, including variable video options and sequences.
 export const redgraftLtx25VideoProductionRecipe = {
   recipeVersion: 8,
   optionsProfileVersion: 9,
@@ -155,7 +156,7 @@ export const redgraftLtx25VideoProductionRecipe = {
 } as const;
 
 export const characterVideoProductionRecipe =
-  minimaxH3VideoProductionRecipe;
+  redgraftLtx25VideoProductionRecipe;
 
 export const characterVideoProductionRecipes = [
   redgraftLtx25VideoProductionRecipe,

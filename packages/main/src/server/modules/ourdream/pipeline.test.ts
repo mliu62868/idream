@@ -974,11 +974,11 @@ describe("local AI service pipeline", () => {
     });
     const previousVideoProfile =
       await prisma.generationModelProfile.findUniqueOrThrow({
-        where: { id: "seed-profile-video-h3-v1" },
+        where: { id: "seed-profile-video-redgraft-ltx25-v1" },
         select: { rolloutPercent: true },
       });
     await prisma.generationModelProfile.update({
-      where: { id: "seed-profile-video-h3-v1" },
+      where: { id: "seed-profile-video-redgraft-ltx25-v1" },
       data: { rolloutPercent: 100 },
     });
 
@@ -1015,17 +1015,17 @@ describe("local AI service pipeline", () => {
       expect(videoSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           prompt: "Video generation for Test Character",
-          seconds: minimaxH3VideoProductionRecipe.durationSeconds,
+          seconds: redgraftLtx25VideoProductionRecipe.durationSeconds,
           seed: expect.any(String),
           negativePrompt: null,
-          model: minimaxH3VideoProductionRecipe.workflowKey,
+          model: redgraftLtx25VideoProductionRecipe.workflowKey,
           controls: expect.objectContaining({
-            profileId: minimaxH3VideoProductionRecipe.profileKey,
-            width: 512,
-            height: 512,
+            profileId: redgraftLtx25VideoProductionRecipe.profileKey,
+            width: redgraftLtx25VideoProductionRecipe.width,
+            height: redgraftLtx25VideoProductionRecipe.height,
             sourceImageAssetId: expect.any(String),
-            workflowKey: minimaxH3VideoProductionRecipe.workflowKey,
-            workflowVersion: minimaxH3VideoProductionRecipe.workflowVersion,
+            workflowKey: redgraftLtx25VideoProductionRecipe.workflowKey,
+            workflowVersion: redgraftLtx25VideoProductionRecipe.workflowVersion,
           }),
           referenceImages: [
             expect.objectContaining({
@@ -1050,7 +1050,7 @@ describe("local AI service pipeline", () => {
         data: previousVideoFlag,
       });
       await prisma.generationModelProfile.update({
-        where: { id: "seed-profile-video-h3-v1" },
+        where: { id: "seed-profile-video-redgraft-ltx25-v1" },
         data: previousVideoProfile,
       });
     }
@@ -1147,7 +1147,7 @@ describe("local AI service pipeline", () => {
       expect(
         config.data.video.models.map((model: { id: string }) => model.id),
       ).toEqual([
-        minimaxH3VideoProductionRecipe.profileKey,
+        // H3 is seeded disabled (explicit-only since 2026-11-29), so it is not listed.
         redgraftLtx25VideoProductionRecipe.profileKey,
       ]);
       const invalidDurationQuote = await api("POST", "generation/quote", {
@@ -1216,8 +1216,8 @@ describe("local AI service pipeline", () => {
     }
   });
 
-  it("defaults to H3 even when RedGraft is cheaper, with exact delivery and settlement", async () => {
-    const userId = `${P}h3-video-user`;
+  it("defaults to RedGraft even when H3 is cheaper, with exact delivery and settlement", async () => {
+    const userId = `${P}default-video-user`;
     await createUser({ id: userId });
     await grantCoins(userId, 300, "seed");
     await prisma.entitlement.createMany({
@@ -1233,34 +1233,32 @@ describe("local AI service pipeline", () => {
     const previousLtxProfile =
       await prisma.generationModelProfile.findUniqueOrThrow({
         where: { id: "seed-profile-video-redgraft-ltx25-v1" },
-        select: { label: true, costMultiplier: true },
+        select: { label: true, costMultiplier: true, rolloutPercent: true },
       });
     const previousH3Profile =
       await prisma.generationModelProfile.findUniqueOrThrow({
         where: { id: "seed-profile-video-h3-v1" },
-        select: {
-          label: true,
-          costMultiplier: true,
-          rolloutPercent: true,
-        },
+        select: { label: true, costMultiplier: true, enabled: true },
       });
     await prisma.featureFlag.update({
       where: { key: "video_gen" },
       data: { enabled: true, rolloutPercent: 100 },
     });
     await prisma.generationModelProfile.update({
-      where: { id: "seed-profile-video-h3-v1" },
+      where: { id: "seed-profile-video-redgraft-ltx25-v1" },
       data: {
-        label: "ZZZ default H3 route",
+        label: "ZZZ default RedGraft route",
         costMultiplier: 1,
         rolloutPercent: 100,
       },
     });
     await prisma.generationModelProfile.update({
-      where: { id: "seed-profile-video-redgraft-ltx25-v1" },
+      where: { id: "seed-profile-video-h3-v1" },
       data: {
-        label: "AAA cheaper explicit LTX route",
+        label: "AAA cheaper explicit H3 route",
         costMultiplier: 0.01,
+        // Enable the opt-in H3 route so default precedence is actually contested.
+        enabled: true,
       },
     });
 
@@ -1281,15 +1279,16 @@ describe("local AI service pipeline", () => {
         userId, ageGate: true, body: { mode: "video", characterId: CHAR, outputCount: 1 },
       });
       expectOk(defaultQuote);
-      expect(defaultQuote.data.quote).toMatchObject({ profileId: "profile_video_h3_v1", profileVersion: 6,
-        video: { width: 512, height: 512, durationSeconds: 124 / 24, audio: "generated" } });
-      const explicitLtx = await api("POST", "generation/quote", {
-        userId, ageGate: true, body: { mode: "video", characterId: CHAR, model: redgraftLtx25VideoProductionRecipe.profileKey, outputCount: 1 },
+      expect(defaultQuote.data.quote).toMatchObject({ profileId: redgraftLtx25VideoProductionRecipe.profileKey,
+        profileVersion: redgraftLtx25VideoProductionRecipe.recipeVersion,
+        video: { width: 448, height: 768, durationSeconds: 121 / 24, audio: "generated" } });
+      const explicitH3 = await api("POST", "generation/quote", {
+        userId, ageGate: true, body: { mode: "video", characterId: CHAR, model: minimaxH3VideoProductionRecipe.profileKey, outputCount: 1 },
       });
-      expectOk(explicitLtx);
-      expect(explicitLtx.data.quote.profileId).toBe(redgraftLtx25VideoProductionRecipe.profileKey);
+      expectOk(explicitH3);
+      expect(explicitH3.data.quote.profileId).toBe(minimaxH3VideoProductionRecipe.profileKey);
 
-      const priorQuote = explicitLtx.data.quote;
+      const priorQuote = explicitH3.data.quote;
       const staleDefaultSubmit = await api("POST", "generation/jobs", {
         userId, ageGate: true, body: { mode: "video", characterId: CHAR, outputCount: 1,
           quoteAuthority: { profileId: priorQuote.profileId, profileVersion: priorQuote.profileVersion,
@@ -1337,14 +1336,14 @@ describe("local AI service pipeline", () => {
       expectOk(created, 202);
       expect(created.data.job).toMatchObject({
         mode: "video",
-        profileId: "profile_video_h3_v1",
-        model: "minimax-h3-mystic-i2v",
-        orientation: "1:1",
+        profileId: "profile_video_redgraft_ltx25_v1",
+        model: "redgraft-ltx25-i2v",
+        orientation: "7:12",
         controls: expect.objectContaining({
           seconds: 5,
-          width: 512,
-          height: 512,
-          workflowKey: "minimax-h3-mystic-i2v",
+          width: 448,
+          height: 768,
+          workflowKey: "redgraft-ltx25-i2v",
           workflowVersion: 5,
         }),
       });
@@ -1362,10 +1361,10 @@ describe("local AI service pipeline", () => {
       expect(queued?.payload).toMatchObject({
         kind: "video",
         generationJobId: jobId,
-        model: "minimax-h3-mystic-i2v",
+        model: "redgraft-ltx25-i2v",
         controls: expect.objectContaining({
-          profileId: "profile_video_h3_v1",
-          workflowKey: "minimax-h3-mystic-i2v",
+          profileId: "profile_video_redgraft_ltx25_v1",
+          workflowKey: "redgraft-ltx25-i2v",
           workflowVersion: 5,
         }),
       });
@@ -1379,8 +1378,8 @@ describe("local AI service pipeline", () => {
       expectOk(completed);
       expect(completed.data.job).toMatchObject({
         status: "completed",
-        profileId: "profile_video_h3_v1",
-        model: "minimax-h3-mystic-i2v",
+        profileId: "profile_video_redgraft_ltx25_v1",
+        model: "redgraft-ltx25-i2v",
       });
       expect(completed.data.assets).toHaveLength(1);
 
@@ -1389,9 +1388,9 @@ describe("local AI service pipeline", () => {
       });
       expect(attempt).toMatchObject({
         provider: "comfyui",
-        profileKey: "profile_video_h3_v1",
-        profileVersion: 6,
-        workflowKey: "minimax-h3-mystic-i2v",
+        profileKey: "profile_video_redgraft_ltx25_v1",
+        profileVersion: redgraftLtx25VideoProductionRecipe.recipeVersion,
+        workflowKey: "redgraft-ltx25-i2v",
         workflowVersion: 5,
         status: "succeeded",
         terminalRecordRef: expect.any(String),
@@ -1459,7 +1458,7 @@ describe("local AI service pipeline", () => {
     {
       label: "MiniMax H3",
       profileRowId: "seed-profile-video-h3-v1",
-      requestedModel: undefined,
+      requestedModel: minimaxH3VideoProductionRecipe.profileKey,
       seconds: 5,
       profileKey: "profile_video_h3_v1",
       workflowKey: "minimax-h3-mystic-i2v",
@@ -1490,7 +1489,7 @@ describe("local AI service pipeline", () => {
     const previousVideoProfile =
       await prisma.generationModelProfile.findUniqueOrThrow({
         where: { id: profileRowId },
-        select: { rolloutPercent: true },
+        select: { rolloutPercent: true, enabled: true },
       });
     await prisma.featureFlag.update({
       where: { key: "video_gen" },
@@ -1498,7 +1497,8 @@ describe("local AI service pipeline", () => {
     });
     await prisma.generationModelProfile.update({
       where: { id: profileRowId },
-      data: { rolloutPercent: 100 },
+      // H3 is seeded disabled; opt it in for its own retry-authority case.
+      data: { rolloutPercent: 100, enabled: true },
     });
 
     try {

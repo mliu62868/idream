@@ -2,7 +2,13 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/server/lib/db";
-import { PRODUCTION_H3_VIDEO_PROFILE } from "@/server/modules/generation/production-video-profile";
+import { PRODUCTION_H3_VIDEO_PROFILE as CURRENT_H3_VIDEO_PROFILE } from "@/server/modules/generation/production-video-profile";
+
+// This SQL is historical: it published the v6 default-selection profile, before
+// 2026-11-29 made H3 explicit-only (v7). Pin the shape it actually produced.
+const { publicSelection: _explicitOnly, ...v6RunnerConfig } = CURRENT_H3_VIDEO_PROFILE.runnerConfig as
+  typeof CURRENT_H3_VIDEO_PROFILE.runnerConfig & { publicSelection?: unknown };
+const PRODUCTION_H3_VIDEO_PROFILE = { ...CURRENT_H3_VIDEO_PROFILE, version: 6, runnerConfig: v6RunnerConfig };
 
 const key = "profile_video_h3_v1";
 const prefix = "test-h3-default-";

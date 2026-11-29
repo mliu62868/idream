@@ -127,3 +127,49 @@ it.each([
     await rm(directory, { recursive: true, force: true });
   }
 }, 15_000);
+
+it.each([
+  { enableH3: undefined, code: 0 },
+  { enableH3: "1", code: 1 },
+])("requires the H3 runner only when it is opted in (COMFYUI_ENABLE_H3=$enableH3)", async ({ enableH3, code }) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "idream-h3-preflight-"));
+  const workflowDirectory = path.join(directory, "workflows");
+  const server = createServer((request, response) => {
+    response.setHeader("content-type", "application/json");
+    const node = request.url?.split("/object_info/")[1];
+    response.end(JSON.stringify(node ? { [node]: { input: { required: {} } } } : { system: {}, devices: [] }));
+  });
+  try {
+    await mkdir(workflowDirectory);
+    // The real H3 descriptor must be skipped, not merely tolerated, while H3 is off.
+    await writeFile(path.join(workflowDirectory, "minimax-h3-mystic-i2v.json"), await readFile(
+      new URL("../workflows/minimax-h3-mystic-i2v.json", import.meta.url), "utf8",
+    ));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing test listener");
+    const endpoint = `http://127.0.0.1:${address.port}`;
+    const { COMFYUI_ENABLE_H3: _inherited, ...inheritedEnv } = process.env;
+    const result = await run("bun", [path.resolve(import.meta.dirname, "preflight.ts")], {
+      timeout: 10_000,
+      env: {
+        ...inheritedEnv,
+        ...(enableH3 ? { COMFYUI_ENABLE_H3: enableH3 } : {}),
+        GEN_IMAGE_PROVIDER: "mock", GEN_VIDEO_PROVIDER: "mock", GEN_WORKFLOW_DIR: workflowDirectory,
+        COMFYUI_IMAGE_API_URL: endpoint, COMFYUI_VIDEO_API_URL: endpoint,
+        // Nothing listens here: the retired H3 runner.
+        COMFYUI_H3_API_URL: "http://127.0.0.1:9",
+        FFPROBE_BIN: "/usr/bin/true", FFMPEG_BIN: "/usr/bin/true",
+      },
+    }).then(
+      (value) => ({ code: 0, out: value.stdout + value.stderr }),
+      (error: { code: number; stdout: string; stderr: string }) => ({ code: error.code, out: error.stdout + error.stderr }),
+    );
+    expect(result.code, result.out).toBe(code);
+    if (code === 1) expect(result.out).toContain("cannot reach ComfyUI at http://127.0.0.1:9");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 15_000);

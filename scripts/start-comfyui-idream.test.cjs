@@ -133,23 +133,40 @@ test("ComfyUI launcher passes paths as argv without a shell", () => {
   );
 });
 
-test("dedicated PM2 topology keeps image, RedGraft, and H3 isolated", () => {
-  const config = require("./comfyui-ecosystem.config.cjs");
-  assert.deepEqual(config.apps.map((app) => app.name), [
-    "comfyui-video",
-    "comfyui-image",
-    "comfyui-video-h3",
-  ]);
+function loadComfyEcosystem(enableH3) {
+  const configPath = require.resolve("./comfyui-ecosystem.config.cjs");
+  const previous = process.env.COMFYUI_ENABLE_H3;
+  if (enableH3) process.env.COMFYUI_ENABLE_H3 = "1";
+  else delete process.env.COMFYUI_ENABLE_H3;
+  delete require.cache[configPath];
+  try {
+    return require(configPath);
+  } finally {
+    if (previous === undefined) delete process.env.COMFYUI_ENABLE_H3;
+    else process.env.COMFYUI_ENABLE_H3 = previous;
+    delete require.cache[configPath];
+  }
+}
+
+test("dedicated PM2 topology starts image and RedGraft; H3 is opt-in", () => {
+  const config = loadComfyEcosystem(false);
   assert.deepEqual(
-    config.apps.map((app) => [
-      app.env.COMFYUI_PROFILE,
-      app.env.COMFYUI_PORT,
-      app.instances,
-    ]),
+    config.apps.map((app) => [app.name, app.env.COMFYUI_PROFILE, app.env.COMFYUI_PORT, app.instances]),
     [
-      ["video", "8188", 1],
-      ["image", "8189", 1],
-      ["video-h3", "8190", 1],
+      ["comfyui-video", "video", "8188", 1],
+      ["comfyui-image", "image", "8189", 1],
+    ],
+  );
+});
+
+test("opting in to H3 keeps image, RedGraft, and H3 isolated", () => {
+  const config = loadComfyEcosystem(true);
+  assert.deepEqual(
+    config.apps.map((app) => [app.name, app.env.COMFYUI_PROFILE, app.env.COMFYUI_PORT, app.instances]),
+    [
+      ["comfyui-video", "video", "8188", 1],
+      ["comfyui-image", "image", "8189", 1],
+      ["comfyui-video-h3", "video-h3", "8190", 1],
     ],
   );
 });
@@ -165,7 +182,7 @@ test("the image PM2 definition replaces a saved legacy Python override", () => {
 });
 
 test("the video PM2 definition replaces stale runtime and native cache overrides", () => {
-  const config = require("./comfyui-ecosystem.config.cjs");
+  const config = loadComfyEcosystem(true);
   const video = config.apps.find((app) => app.name === "comfyui-video");
   const runtime = resolveRuntime({
     COMFYUI_ROOT: "/tmp/old-comfy",

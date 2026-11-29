@@ -2065,14 +2065,15 @@ describe("GeneratorWorkspace media journeys", () => {
     expect(button("Check original request").disabled).toBe(false);
   });
 
-  it("defaults to the exact H3 quote and retains explicit RedGraft sequences", async () => {
+  it("defaults to the exact RedGraft single-clip quote and retains explicit RedGraft sequences", async () => {
     const originalFetch = globalThis.fetch;
     const h3ModelId = "profile_video_h3_v1";
-    const h3Quote = {
-      ...quote, mode: "video", profileId: h3ModelId, profileVersion: 6,
-      orientations: ["1:1"], defaultOrientation: "1:1",
+    const defaultModelId = "profile_video_redgraft_ltx25_v1";
+    const defaultQuote = {
+      ...quote, mode: "video", profileId: defaultModelId, profileVersion: 9,
+      orientations: ["7:12", "2:3", "1:1"], defaultOrientation: "7:12",
       costs: [{ outputCount: 1, costDreamcoins: 17 }],
-      video: { durationSeconds: 124 / 24, width: 512, height: 512, audio: "generated" },
+      video: { durationSeconds: 121 / 24, width: 448, height: 768, audio: "generated" },
     };
     const singleClipQuotes: Record<string, unknown>[] = [];
     const sequenceQuotes: Record<string, unknown>[] = [];
@@ -2097,7 +2098,7 @@ describe("GeneratorWorkspace media journeys", () => {
       } });
       if (path === "/api/v1/generation/quote") {
         singleClipQuotes.push(JSON.parse(String(init?.body)));
-        return Response.json({ ok: true, data: { quote: h3Quote } });
+        return Response.json({ ok: true, data: { quote: defaultQuote } });
       }
       if (path === "/api/v1/generation/jobs" && init?.method === "POST") {
         const headers = new Headers(init.headers);
@@ -2137,20 +2138,27 @@ describe("GeneratorWorkspace media journeys", () => {
     await mount();
     await click(button("Video"));
     expect(container.querySelector<HTMLSelectElement>('[aria-label="Video model"]')?.value).toBe("");
-    expect(Array.from(container.querySelector<HTMLSelectElement>('[aria-label="Video model"]')!.options, (option) => option.text)).toEqual(["Default (H3 Mystic V5)", "RedGraft · multi-scene"]);
+    expect(Array.from(container.querySelector<HTMLSelectElement>('[aria-label="Video model"]')!.options, (option) => option.text)).toEqual(["Default (RedGraft LTX 2.5)", "RedGraft · multi-scene"]);
     expect(container.querySelector('[aria-label="Video sequence"]')).toBeNull();
     expect(singleClipQuotes.at(-1)).toMatchObject({ mode: "video", characterId: "character" });
     expect(singleClipQuotes.at(-1)?.controls).not.toHaveProperty("model");
-    expect(container.textContent).toContain("512×512");
+    expect(container.textContent).toContain("448×768");
+    // RedGraft admission sizes the clip from the chosen orientation, not the quoted default.
+    const orientationField = container.querySelector<HTMLSelectElement>("#generator-orientation")!;
+    await act(async () => { orientationField.value = "1:1"; orientationField.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+    expect(container.textContent).toContain("One 5-second clip · 512×512 · generated sound");
+    await act(async () => { orientationField.value = "7:12"; orientationField.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
     await fillPrompt("Prompt", "Mira gently waves with one hand.");
     expect(button("Generate · 17 coins").disabled).toBe(false);
     await click(button("Generate · 17 coins"));
     expect(generationWrites).toHaveLength(1);
     expect(generationWrites[0]).toMatchObject({ scope: config.viewer.scope, body: {
       mode: "video", characterId: "character", outputCount: 1, prompt: "Mira gently waves with one hand.",
-      controls: { orientation: "1:1" },
-      quoteAuthority: { profileId: h3ModelId, profileVersion: 6, routeFingerprint: h3Quote.routeFingerprint,
-        pricingFingerprint: h3Quote.pricing.fingerprint, outputCount: 1, costDreamcoins: 17 },
+      controls: { orientation: "7:12" },
+      quoteAuthority: { profileId: defaultModelId, profileVersion: 9, routeFingerprint: defaultQuote.routeFingerprint,
+        pricingFingerprint: defaultQuote.pricing.fingerprint, outputCount: 1, costDreamcoins: 17 },
     } });
     expect(generationWrites[0].key).toBeTruthy();
     expect(generationWrites[0].body).not.toHaveProperty("scenes");

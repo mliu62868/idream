@@ -178,7 +178,7 @@ shasum -a 256 <bundle-dir>/<bundle-name>.sha256
 
 These must point at fresh reports before public launch:
 
-H3 Mystic V5 is the default video route (product decision, 2026-11-05) and RedGraft is the explicit route for video options and sequences. Run the report rows for each route in the approved release scope; a published default is not visual qualification. Other reports follow the approved target release scope and active configuration.
+RedGraft LTX 2.5 is the default video route, including video options and sequences (product decision, 2026-11-29, superseding the 2026-11-05 H3 default). H3 Mystic V5 is explicit-only (v7), published disabled, and its runner starts only with `COMFYUI_ENABLE_H3=1`. Run the report rows for each route in the approved release scope; a published default is not visual qualification. Other reports follow the approved target release scope and active configuration.
 
 | Key | Command that refreshes it |
 | --- | --- |

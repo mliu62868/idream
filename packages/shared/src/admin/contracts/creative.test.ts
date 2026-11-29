@@ -35,9 +35,9 @@ describe("Creative Run create contract", () => {
     reason: "Launch the approved operator brief",
   };
 
-  it("uses H3 Mystic as the default Character video recipe and excludes LTX 2.3", () => {
+  it("uses RedGraft LTX 2.5 as the default Character video recipe and excludes LTX 2.3", () => {
     expect(characterVideoProductionRecipe).toBe(
-      minimaxH3VideoProductionRecipe,
+      redgraftLtx25VideoProductionRecipe,
     );
     expect(characterVideoProductionRecipe.explicitSelectionOnly).toBe(false);
     expect(
@@ -45,12 +45,9 @@ describe("Creative Run create contract", () => {
     ).toBeNull();
   });
 
-  it("pins the default H3 profile while retaining the tested five-second workflow", () => {
-    expect(characterVideoProductionRecipe).toBe(
-      minimaxH3VideoProductionRecipe,
-    );
+  it("pins the explicit-only H3 profile while retaining the tested five-second workflow", () => {
     expect(minimaxH3VideoProductionRecipe).toMatchObject({
-      recipeVersion: 6,
+      recipeVersion: 7,
       profileKey: "profile_video_h3_v1",
       pipelineModel: "minimax-h3-mystic-v5-int8-convrot",
       workflowKey: "minimax-h3-mystic-i2v",
@@ -66,7 +63,7 @@ describe("Creative Run create contract", () => {
       steps: 8,
       sampler: "euler",
       scheduler: "simple",
-      explicitSelectionOnly: false,
+      explicitSelectionOnly: true,
     });
     expect(
       characterVideoProductionRecipeForWorkflow(

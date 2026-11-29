@@ -1371,7 +1371,10 @@ async function seedAdminControlPlane() {
         mode: "video",
         convertedModelPath: null,
         costMultiplier: 1,
-        enabled: true,
+        // Explicit-only and published disabled since 2026-11-29: its dedicated
+        // runner is opt-in (COMFYUI_ENABLE_H3=1), so a fresh seed must not
+        // advertise a route nothing executes.
+        enabled: false,
         status: "active",
         dryRunSummary: {
           status: "not_run",

@@ -52,8 +52,9 @@ Set `COMFYUI_IMAGE_API_URL` (default `http://127.0.0.1:8189`) and
 `COMFYUI_VIDEO_API_URL` (default `http://127.0.0.1:8188`) to the isolated native
 image and RedGraft/LTX APIs. `COMFYUI_H3_API_URL` defaults to
 `http://127.0.0.1:8190` for MiniMax H3. `bun run comfyui:start` starts image with
-PyTorch attention, RedGraft/LTX with model-scoped MPSGraph attention and split fallback, and H3 with
-exact PyTorch SDPA. Set `GEN_IMAGE_PROVIDER=backend` to route `providers.image`
+PyTorch attention and RedGraft/LTX with model-scoped MPSGraph attention and split fallback.
+The H3 runner (exact PyTorch SDPA) starts only with `COMFYUI_ENABLE_H3=1`; since
+2026-11-29 H3 is explicit-only and its profile is published disabled. Set `GEN_IMAGE_PROVIDER=backend` to route `providers.image`
 through it. `GEN_WORKFLOW_DIR` defaults to
 `packages/gen/workflows` (repo-root relative); the smoke script below resolves
 it explicitly so it works regardless of cwd.
@@ -293,8 +294,9 @@ video options: orientation=7:12, quality=preview
 input: one published source image
 ```
 
-Ordinary video requests without a model select `profile_video_h3_v1`, regardless
-of operator labels or price ordering. H3's request contract is the integer value
+Ordinary video requests without a model select `profile_video_redgraft_ltx25_v1`
+(product decision 2026-11-29), regardless of operator labels or price ordering.
+`profile_video_h3_v1` (v7) is explicit-only and currently published disabled. H3's request contract is the integer value
 `seconds=5`, which the worker binds to its native 124-frame grid. Workflow v5 uses
 H3 FL2VA INT8 ConvRot, Mystic XXX V5 FL2VA (Civitai version 3416478, file
 3309543), and LightX2V Turbo 8-step, both adapter strengths 1. The runner stays

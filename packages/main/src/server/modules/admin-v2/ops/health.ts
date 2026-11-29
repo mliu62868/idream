@@ -6,6 +6,7 @@ import { prisma } from "@/server/lib/db";
 import { actorWithPermission } from "@/server/modules/admin-v2/shared/authority";
 import { chatOpsProviderHealth } from "@/server/modules/admin-v2/chat/operations";
 import { generationBackendHealth } from "@/server/modules/admin-v2/generation/diagnostics";
+import { productionVideoRecipeForProfile } from "@/server/modules/generation/production-video-profile";
 import {
   characterVideoProductionRecipe,
   characterVideoProductionRecipes,
@@ -52,8 +53,22 @@ export function videoRouteProbe(
   };
 }
 
+// INVARIANT: an optional route counts only while a published, enabled profile can
+// dispatch to it; a deliberately retired runner (e.g. H3 since 2026-11-29) must not
+// keep the video service permanently degraded. The default route is always probed.
+export function probedVideoModalities(
+  published: readonly Parameters<typeof productionVideoRecipeForProfile>[0][],
+): VideoComfyUiModality[] {
+  const routable = new Set(published.map(productionVideoRecipeForProfile));
+  return [...new Set(characterVideoProductionRecipes
+    .filter((recipe) => recipe === characterVideoProductionRecipe || routable.has(recipe))
+    .map(comfyUiModalityForVideoRecipe))];
+}
+
 async function probeVideoRoutes() {
-  const modalities = [...new Set(characterVideoProductionRecipes.map(comfyUiModalityForVideoRecipe))];
+  const modalities = probedVideoModalities(await prisma.generationModelProfile.findMany({
+    where: { mode: "video", status: "active", enabled: true },
+  }));
   const probes = await Promise.all(
     modalities.map(async (modality) => [modality, await generationBackendHealth("comfyui", modality)] as const),
   );

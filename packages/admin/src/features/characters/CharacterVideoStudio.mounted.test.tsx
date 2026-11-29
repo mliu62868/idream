@@ -761,15 +761,15 @@ describe("Character Video Studio", () => {
     }
   });
 
-  it.each(["outcome_unknown", "committed_projection_pending", "reconciliation_required"] as const)("recovers a historical RedGraft receipt after H3 becomes default (%s)", async (status) => {
-    expect(characterVideoProductionRecipe.profileKey).toBe("profile_video_h3_v1");
+  it.each(["outcome_unknown", "committed_projection_pending", "reconciliation_required"] as const)("recovers a historical H3 receipt after RedGraft becomes default (%s)", async (status) => {
+    expect(characterVideoProductionRecipe.profileKey).toBe("profile_video_redgraft_ltx25_v1");
     const scope = "character-video:create:actor-1:character-video-1";
-    const key = "historical-redgraft-request";
+    const key = "historical-h3-request";
     const request = {
       title: "Mira historical motion portrait", purpose: "character_video", targetType: "character",
-      targetId: "character-video-1", profileId: "profile_video_redgraft_ltx25_v1",
+      targetId: "character-video-1", profileId: "profile_video_h3_v1",
       referenceAssetIds: ["source-cover"], presetIds: [], bootstrapIdentity: false,
-      orientation: "7:12", count: 1, brief: "Keep the original RedGraft motion and source.",
+      orientation: "1:1", count: 1, brief: "Keep the original H3 motion and source.",
       negativePrompt: "No camera shake", consistencyMode: "balanced", priority: "normal",
       reason: "Create one Character video for the role library",
     };
@@ -783,10 +783,10 @@ describe("Character Video Studio", () => {
     const historicalRun = {
       ...pendingRun, title: request.title,
       reviewContext: { ...pendingRun.reviewContext, brief: request.brief, orientation: request.orientation,
-        profile: { key: request.profileId, version: 9, label: "RedGraft LTX 2.5 Fast 2K" } },
+        profile: { key: request.profileId, version: 6, label: "MiniMax H3 Mystic V5" } },
       items: [{ ...pendingRun.items[0], lineage: { ...pendingRun.items[0].lineage,
-        generationProfileKey: request.profileId, generationProfileVersion: "9",
-        workflowKey: "redgraft-ltx25-i2v", workflowVersion: "5" } }],
+        generationProfileKey: request.profileId, generationProfileVersion: "6",
+        workflowKey: "minimax-h3-mystic-i2v", workflowVersion: "5" } }],
     };
     adminV2Request.mockImplementation(async (path, options) => {
       if (path === "/api/v2/admin/creative/runs" && options?.method === "POST") {

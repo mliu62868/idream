@@ -525,7 +525,7 @@ describe("seed data provenance", () => {
     });
   }, 15_000);
 
-  it("seeds MiniMax H3 as the default-eligible production video profile", async () => {
+  it("seeds MiniMax H3 as an explicit-only production video profile", async () => {
     await execFileAsync("bun", ["run", "db:seed"], {
       cwd: fileURLToPath(new URL("..", import.meta.url)),
       env: process.env,
@@ -569,7 +569,7 @@ describe("seed data provenance", () => {
       steps: 8,
       rolloutPercent: 100,
     });
-    expect(profile.runnerConfig).not.toHaveProperty("publicSelection");
+    expect(profile.runnerConfig).toMatchObject({ publicSelection: { explicitOnly: true } });
   }, 15_000);
 
   it("preserves a modern operator release while still seeding MiniMax H3", async () => {

@@ -36,6 +36,7 @@ import {
   type GenerationJobStatus,
   type MediaAssetVisibility,
 } from "@idream/shared/catalog";
+import { REDGRAFT_VIDEO_DEFAULTS, redgraftVideoEnvelope } from "@idream/shared/contracts";
 import {
   isBlankImagePreview,
   isBuiltInMediaPlaceholderUrl,
@@ -507,6 +508,25 @@ export function removeGeneratorCharacterViewerAuthority(
     }));
 }
 
+// INTENT: the quote request carries no orientation, so its envelope is the route
+// default. RedGraft admission sizes the clip from the submitted orientation
+// (redgraftVideoEnvelope), so mirror that here instead of echoing the default.
+function singleClipSummary(
+  video: { durationSeconds: number; width: number; height: number; audio: "generated" | "none" } | undefined,
+  profileId: string | undefined,
+  orientation: string,
+) {
+  if (!video) return "One 5-second clip · generated sound";
+  let { width, height } = video;
+  if (profileId === "profile_video_redgraft_ltx25_v1") {
+    try {
+      ({ width, height } = redgraftVideoEnvelope({ seconds: 5, orientation, quality: REDGRAFT_VIDEO_DEFAULTS.quality }));
+    } catch { /* unpublished orientation: keep the quoted default */ }
+  }
+  const sound = video.audio === "generated" ? "generated sound" : "no sound";
+  return `One ${Math.round(video.durationSeconds)}-second clip · ${width}×${height} · ${sound}`;
+}
+
 export function GeneratorWorkspace() {
   const { accepted: ageGateAccepted } = useAgeGateAccess();
   const [config, setConfig] = useState<RuntimeGenerationConfig | null>(null);
@@ -906,7 +926,8 @@ export function GeneratorWorkspace() {
       ),
     [availableModels, mode, modelSelection],
   );
-  // Ordinary video uses H3. RedGraft sequences retain their separate options and receipts.
+  // Ordinary video uses the server default (RedGraft single clip); explicitly selecting
+  // RedGraft opens multi-scene sequences with their separate options and receipts.
   const usesVideoSequence = mode === "video" && modelSelection.explicit &&
     modelSelection.id === "profile_video_redgraft_ltx25_v1";
   const singleClipVideo = mode === "video" && !usesVideoSequence;
@@ -1054,8 +1075,9 @@ export function GeneratorWorkspace() {
     : `/coins?returnTo=${encodeURIComponent(authReturnTarget)}`;
   function selectVideoMode() {
     const recoveringSequence = hasSavedVideoSequenceReceipt(receiptOwnerScope);
+    // Both the default single clip and recovered sequences use RedGraft.
     const firstVideoModel = config?.video.models.find((model) => model.id ===
-      (recoveringSequence ? "profile_video_redgraft_ltx25_v1" : "profile_video_h3_v1"));
+      "profile_video_redgraft_ltx25_v1");
     setMode("video");
     setFreeplay(false);
     setModelSelection({
@@ -3243,7 +3265,7 @@ export function GeneratorWorkspace() {
         }}
         value={(formUnconfirmed || videoSequenceRecovery) && modelSelection.explicit ? modelSelection.id : modelSelectionProjection.selectValue}
       >
-        <option value="">{mode === "video" ? "Default (H3 Mystic V5)" : "Auto (identity-aware)"}</option>
+        <option value="">{mode === "video" ? "Default (RedGraft LTX 2.5)" : "Auto (identity-aware)"}</option>
         {(formUnconfirmed || videoSequenceRecovery) && modelSelection.explicit && !availableModels.some((item) => item.id === modelSelection.id) && (
           <option value={modelSelection.id}>Original model selection</option>
         )}
@@ -3824,7 +3846,9 @@ export function GeneratorWorkspace() {
             ) : null}
 
             {mode === "video" && !anonymousViewer && modelSelector}
-            {singleClipVideo && <p className="mt-3 text-[12px] text-[rgb(170,170,170)]">One 5-second clip · 512×512 · generated sound</p>}
+            {singleClipVideo && <p className="mt-3 text-[12px] text-[rgb(170,170,170)]">
+              {singleClipSummary(generationQuote?.video, generationQuote?.profileId, orientation)}
+            </p>}
             {usesVideoSequence ? anonymousViewer ? <Link className="mt-4 flex h-12 w-full items-center justify-center rounded-full bg-[rgb(255,48,170)] text-[14px] font-black text-white" href={authHrefForTarget("/signup", authReturnTarget)}>Join free to generate</Link> : <VideoSequenceControls key={receiptOwnerScope ?? "signed-out"} viewerScope={receiptOwnerScope} characterId={generationBody.characterId} characters={characters} generationContextToken={generationBody.generationContextToken} consistencyMode={consistencyMode} seed={generationBody.seed} directionDraft={videoDirectionDraft ?? undefined} disabled={!modeAvailable || !contextReady || formUnconfirmed} unavailableMessage={modeUnavailableMessage ?? undefined} coinsHref={insufficientBalanceHref} onStatusChange={refreshVideoSequenceAuthority} onRecoveryChange={recoverVideoSequenceContext} /> : <>
             <label className="mt-4 block text-[12px] font-bold uppercase text-[rgb(170,170,170)]">
                 {imageEditMode
