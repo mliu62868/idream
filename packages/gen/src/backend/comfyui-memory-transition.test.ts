@@ -48,13 +48,13 @@ describe("ComfyUI runner readiness", () => {
   });
 
   it("fails before the invocation boundary when the runner stays down", async () => {
-    const fetchImpl = vi.fn(async () => { throw refused(); }) as unknown as typeof fetch;
+    const fetchImpl = vi.fn(async () => { throw Object.assign(new TypeError("Unable to connect."), { code: "ConnectionRefused" }); }) as unknown as typeof fetch;
     await expect(waitForComfyUiRunnerReady("video", { endpoints, fetchImpl, pollMs: 1, waitTimeoutMs: 5 }))
       .rejects.toThrow("ComfyUI video runner did not answer within 5ms");
   });
 
   it("stops waiting when Main withdraws the attempt", async () => {
-    const fetchImpl = vi.fn(async () => { throw refused(); }) as unknown as typeof fetch;
+    const fetchImpl = vi.fn(async () => { throw Object.assign(new TypeError("Unable to connect."), { code: "ConnectionRefused" }); }) as unknown as typeof fetch;
     const onWait = vi.fn(async () => { throw new Error("Main authority cancelled"); });
     await expect(waitForComfyUiRunnerReady("video", { endpoints, fetchImpl, onWait, pollMs: 1, waitTimeoutMs: 1_000 }))
       .rejects.toThrow("Main authority cancelled");
@@ -107,6 +107,14 @@ describe("ComfyUI memory transition", () => {
       throw Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused" });
     }) as unknown as typeof fetch;
     await expect(waitForComfyUiAcceleratorIdle({ endpoints, fetchImpl: refused })).resolves.toBeUndefined();
+  });
+
+  it("treats a stopped competing runner as already released", async () => {
+    const { logger } = await import("../logger");
+    const warn = vi.spyOn(logger, "warn");
+    const fetchImpl = vi.fn(async () => { throw Object.assign(new TypeError("Unable to connect."), { code: "ConnectionRefused" }); }) as unknown as typeof fetch;
+    await expect(prepareComfyUiRunnerMemory("video", { endpoints, fetchImpl })).resolves.toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("releases both video runners before an image generation", async () => {

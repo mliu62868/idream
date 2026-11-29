@@ -150,6 +150,9 @@ export async function prepareComfyUiRunnerMemory(
           throw new Error(`HTTP ${response.status}`);
         }
       } catch (error) {
+        // A stopped runner holds no memory; H3's runner is off by default since
+        // 2026-11-29, so a refusal is the expected state, not a failed release.
+        if (connectionWasRefused(error)) return;
         logger.warn(
           { error, runner, endpoint, target },
           "failed to release competing ComfyUI runner memory",
