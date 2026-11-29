@@ -57,6 +57,8 @@ const nextConfig: NextConfig = {
     ? { typescript: { tsconfigPath: isolatedTsconfigPath } }
     : {}),
   allowedDevOrigins: ["127.0.0.1"],
+  // INTENT: 开发角标（左下角 "N" 圆钮）会压住移动端底栏和侧栏；隐藏后构建 / 运行时错误仍会弹出。
+  devIndicators: false,
   // INTENT: webpack dev 默认 60s 不访问就卸载路由，下次请求要重编译 ~35s。Gen worker 调
   //   内部路由（transport 记录 10s 超时、source snapshot 60s）的间隔常超过 60s，于是图片
   //   生成以 "The operation timed out" / preparation_failed 失败。PM2 开发拓扑里常驻编译结果。

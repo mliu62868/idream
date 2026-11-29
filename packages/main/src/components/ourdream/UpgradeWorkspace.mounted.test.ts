@@ -384,3 +384,46 @@ describe("upgrade page keeps the visitor's way back and makes plans comparable",
     expect(button("Buy access")).toBeUndefined();
   });
 });
+
+describe("free quota summary matches the confirmed account", () => {
+  const freeSummary = () => container.textContent?.includes("text messages per day") ?? false;
+
+  it("shows the free quota to guests", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/v1/me" ? ok({ user: null }) : read(String(input))));
+    await mount();
+    expect(freeSummary()).toBe(true);
+  });
+
+  it("shows the free quota only after the account is confirmed to have no access", async () => {
+    let finishProfile!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/v1/profile"
+      ? new Promise<Response>(resolve => { finishProfile = resolve; }) : read(String(input))));
+    await mount();
+    await until(() => Boolean(finishProfile));
+    expect(freeSummary()).toBe(false);
+    await act(async () => finishProfile(read("/api/v1/profile")));
+    await until(freeSummary);
+  });
+
+  it("never shows the free quota to an account with active access", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/v1/profile"
+      ? ok({
+        user: { id: viewer, email: `${viewer}@example.test` }, balance: 5,
+        subscription: { id: "subscription-a", userId: viewer, planId: plan.id, status: "active", offerAuthority: "checkout_snapshot", plan },
+        billingAccess: { provider: "btcpay", billingModel: "prepaid_period", renewalCapability: "none", benefitsEndAt: "2027-10-04T00:00:00.000Z", renewsAt: null },
+        entitlements: {},
+      })
+      : read(String(input))));
+    await act(async () => root.render(createElement(UpgradeWorkspace)));
+    await until(() => Boolean(container.querySelector('[data-testid="upgrade-current-access"]')));
+    expect(freeSummary()).toBe(false);
+  });
+
+  it("does not claim the free quota when the access lookup fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/v1/profile"
+      ? Response.json({ ok: false, error: { code: "unavailable", message: "down" } }, { status: 503 }) : read(String(input))));
+    await mount();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(freeSummary()).toBe(false);
+  });
+});

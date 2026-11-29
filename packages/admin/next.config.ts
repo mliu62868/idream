@@ -58,6 +58,8 @@ const nextConfig: NextConfig = {
     ? { typescript: { tsconfigPath: isolatedTsconfigPath } }
     : {}),
   allowedDevOrigins: ["127.0.0.1"],
+  // INTENT: 开发角标（左下角 "N" 圆钮）会压住移动端底栏和侧栏；隐藏后构建 / 运行时错误仍会弹出。
+  devIndicators: false,
   poweredByHeader: false,
   // INVARIANT: 控制台不允许被任何页面嵌入——确认框可以被同站页面点击劫持。Admin 自己嵌 Main 的
   //   /internal-preview，那条由 Main 的 frame-ancestors 放行，不受这里影响。

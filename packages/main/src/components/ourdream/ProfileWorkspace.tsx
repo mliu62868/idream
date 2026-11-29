@@ -2155,7 +2155,7 @@ function LibraryCard({
                 className="w-full"
                 controls
                 data-testid="profile-media-audio"
-                preload="none"
+                preload="metadata"
               >
                 <source src={source} type={item.contentType ?? "audio/mpeg"} />
                 Audio playback is not supported.

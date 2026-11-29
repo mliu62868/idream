@@ -52,6 +52,8 @@ export function UpgradeWorkspace() {
   // The purchased offer can differ from today's catalog even with the same
   // plan ID. Keep its benefits instead of reducing it to a tier label.
   const [activePlan, setActivePlan] = useState<Plan | null>(null);
+  // INTENT: 记录哪个账户的当前权益已核实；未核实前不显示 Free 配额，避免已购用户闪现或在查询失败时看到 Free。
+  const [planCheckedFor, setPlanCheckedFor] = useState<string | null>(null);
   const [checkoutIntents, setCheckoutIntents] = useState<
     PendingCheckoutIntent[]
   >([]);
@@ -125,6 +127,7 @@ export function UpgradeWorkspace() {
           const profile = parseProfileResponse(payload);
           if (profile.user.id !== viewerId) return;
           setActivePlan(profile.subscription?.plan ?? null);
+          setPlanCheckedFor(profile.user.id);
         })
         .catch(() => undefined);
     }, 0);
@@ -316,9 +319,14 @@ export function UpgradeWorkspace() {
           </Link>
         </p>
       ) : null}
-      <p className="mx-auto mb-4 max-w-5xl text-[13px] font-semibold text-[rgb(170,170,170)]">
-        {FREE_CHAT_SUMMARY}
-      </p>
+      {/* INTENT: 已购用户的权益由下方 Current access 说明；这里再写 Free 配额会与之矛盾。
+          访客直接显示；登录用户须先核实当前账户没有有效权益。 */}
+      {viewer.identity?.kind === "anonymous" ||
+      (viewerId !== null && planCheckedFor === viewerId && !activePlan) ? (
+        <p className="mx-auto mb-4 max-w-5xl text-[13px] font-semibold text-[rgb(170,170,170)]">
+          {FREE_CHAT_SUMMARY}
+        </p>
+      ) : null}
       <p className="mx-auto mb-6 max-w-5xl text-sm text-neutral-300">
         Need more dreamcoins?{" "}
         <Link className="underline underline-offset-4" href={`/coins?returnTo=${encodeURIComponent(returnTarget)}`}>
