@@ -20,6 +20,7 @@ import {
   invalidateViewerAuthority,
   VIEWER_AUTH_CHANGE_STORAGE_KEY,
   VIEWER_PROFILE_CHANGED_EVENT,
+  VIEWER_SESSION_STARTED_EVENT,
 } from "./viewer-auth";
 
 // SPEC: top-bar auth state. Reads /api/v1/me on mount; shows the signed-in user
@@ -43,6 +44,7 @@ function AuthNavContent() {
     "idle" | "pending" | "error"
   >("idle");
   const confirmedIdentity = useRef<string | null | undefined>(undefined);
+  const adoptNextIdentity = useRef(false);
   const [hash, setHash] = useState("");
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -65,7 +67,9 @@ function AuthNavContent() {
         if (controller.signal.aborted) return;
         const nextUser = parseAuthMeResponse(payload).user;
         const identity = nextUser?.id ?? null;
-        if (confirmedIdentity.current !== undefined && confirmedIdentity.current !== identity) {
+        const adopt = adoptNextIdentity.current;
+        adoptNextIdentity.current = false;
+        if (!adopt && confirmedIdentity.current !== undefined && confirmedIdentity.current !== identity) {
           invalidateViewerAuthority();
           window.location.reload();
           return;
@@ -97,12 +101,18 @@ function AuthNavContent() {
     }
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", refreshIdentity);
+    function onSessionStarted() {
+      adoptNextIdentity.current = true;
+      refreshIdentity();
+    }
     window.addEventListener(VIEWER_PROFILE_CHANGED_EVENT, refreshIdentity);
+    window.addEventListener(VIEWER_SESSION_STARTED_EVENT, onSessionStarted);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("focus", refreshIdentity);
       window.removeEventListener(VIEWER_PROFILE_CHANGED_EVENT, refreshIdentity);
+      window.removeEventListener(VIEWER_SESSION_STARTED_EVENT, onSessionStarted);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);

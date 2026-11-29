@@ -14,7 +14,7 @@ import { newPasswordProblem, PASSWORD_HINT } from "@/lib/password-policy";
 import { parseViewerAuthorityResponse } from "@/lib/public-api-contracts";
 import { authHrefForTarget, safeInternalAuthRedirect, signupReferralCode } from "./authRedirect";
 import { AccountRecovery, RecoveryCodeCard } from "./AccountRecovery";
-import { announceViewerAuthorityChange } from "./viewer-auth";
+import { announceViewerAuthorityChange, VIEWER_SESSION_STARTED_EVENT } from "./viewer-auth";
 import { AccountDeletionStatus } from "./AccountDeletionStatus";
 
 export { signupReferralCode } from "./authRedirect";
@@ -121,6 +121,7 @@ export function AuthWorkspace({
       announceViewerAuthorityChange();
       if (mode === "signup" && payload.data?.recoveryCode && payload.data.user) {
         setRecoveryCode({ code: payload.data.recoveryCode, ownerId: payload.data.user.id });
+        window.dispatchEvent(new Event(VIEWER_SESSION_STARTED_EVENT));
         setPassword("");
         return;
       }

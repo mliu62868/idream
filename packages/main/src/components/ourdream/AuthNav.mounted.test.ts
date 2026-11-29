@@ -46,6 +46,19 @@ describe("cross-tab account changes", () => {
     await act(async () => window.dispatchEvent(new Event("focus"))); await settle();
     expect(reload).toHaveBeenCalledTimes(1);
   });
+  it("adopts this tab's own signup in place, then still guards later account switches", async () => {
+    viewer = null;
+    await mount(); expect(container.textContent).toContain("Join Free");
+    viewer = "account-new";
+    await act(async () => window.dispatchEvent(new Event("idream-session-started"))); await settle();
+    expect(reload).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("account-new");
+    await act(async () => window.dispatchEvent(new Event("focus"))); await settle();
+    expect(reload).not.toHaveBeenCalled();
+    viewer = "account-b";
+    await act(async () => window.dispatchEvent(new Event("focus"))); await settle();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
   it("broadcasts successful logout and invalidates cached authority before navigation", async () => {
     await mount(); expect(await fetchViewerScope()).toBe("user:account-a");
     const button = [...container.querySelectorAll("button")].find((b) => b.textContent === "Log out")!;

@@ -82,6 +82,14 @@ export const VIEWER_AUTH_CHANGE_STORAGE_KEY = "idream.auth-change";
 /** Same identity, new public profile fields (display name): AuthNav re-reads /me. */
 export const VIEWER_PROFILE_CHANGED_EVENT = "idream-profile-changed";
 
+/**
+ * INTENT: this tab just signed in and stays on the page (signup shows its
+ * one-time recovery code). AuthNav adopts the new identity in place instead of
+ * treating it as a foreign account change and reloading, which would also
+ * discard the recovery code the moment the reader switches windows to save it.
+ */
+export const VIEWER_SESSION_STARTED_EVENT = "idream-session-started";
+
 /** Other tabs still hold private state even when the mutating tab navigates. */
 export function announceViewerAuthorityChange(): void {
   invalidateViewerAuthority();
