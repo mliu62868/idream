@@ -1,11 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { Loader2, X } from "lucide-react";
 import { z } from "zod";
 import type { ChatVideoSource } from "@/lib/chat-video";
 import { parseGenerationContextResponse, parseGenerationQuoteResponse, type RuntimeGenerationQuote } from "@/lib/public-api-contracts";
 import { apiPayloadErrorMessage, exactGenerationQuoteForCount, type GenerationQuoteAuthority } from "@/lib/generation-write-client";
+
+// The composer always lives on a Chat route; return there after upgrading or buying coins.
+function returnTarget() {
+  return typeof window === "undefined" ? "/chat" : `${window.location.pathname}${window.location.search}`;
+}
 
 const capabilityResponseSchema = z.object({ data: z.object({ capability: z.object({ enabled: z.boolean(), entitled: z.boolean() }) }) });
 
@@ -121,10 +127,10 @@ export function ChatVideoComposer({ sources, initialSourceId, initialPrompt, own
       <label className="grid gap-2 text-sm font-semibold" htmlFor="chat-video-motion">Motion
         <textarea ref={inputRef} id="chat-video-motion" rows={3} maxLength={900} className="w-full rounded-xl border border-white/20 bg-black/20 p-3 font-normal focus-visible:outline-2 focus-visible:outline-white" placeholder="For example: slowly turn toward the window and smile." value={prompt} disabled={pending} onChange={event => { invalidate(); setPrompt(event.target.value); }} />
       </label>
-      {capability && !capability.enabled ? <p className="text-sm text-white/75">New Chat videos are currently unavailable. Your earlier videos remain in this chat.</p> : capability && !capability.entitled ? <p className="text-sm text-white/75">Chat videos require Deluxe video access.</p> : quoted ? <div className="space-y-3 rounded-xl bg-white/5 p-3">
+      {capability && !capability.enabled ? <p className="text-sm text-white/75">New Chat videos are currently unavailable. Your earlier videos remain in this chat.</p> : capability && !capability.entitled ? <p className="text-sm text-white/75">Chat videos require Deluxe video access. <Link className="font-bold text-white underline underline-offset-2" href={`/upgrade?returnTo=${encodeURIComponent(returnTarget())}`}>View plans</Link></p> : quoted ? <div className="space-y-3 rounded-xl bg-white/5 p-3">
         <p className="font-semibold">{Number(quoted.quote.video?.durationSeconds.toFixed(2))}-second video · {quoted.submission.body.quoteAuthority.costDreamcoins} Dreamcoins</p>
         <p className="text-sm text-white/70">{quoted.quote.video?.width} × {quoted.quote.video?.height} · {quoted.quote.video?.audio === "generated" ? "Includes generated audio" : "No audio"}. The video will appear beside the original reply.</p>
-        {quoted.submission.body.quoteAuthority.costDreamcoins > quoted.quote.balance ? <p className="text-sm text-white/75">You need more Dreamcoins before generating this video.</p> : null}
+        {quoted.submission.body.quoteAuthority.costDreamcoins > quoted.quote.balance ? <p className="text-sm text-white/75">You need more Dreamcoins before generating this video. <Link className="font-bold text-white underline underline-offset-2" href={`/coins?returnTo=${encodeURIComponent(returnTarget())}`}>Get Dreamcoins</Link></p> : null}
         <button type="button" className="min-h-11 rounded-full bg-white px-5 py-2 text-sm font-bold text-black disabled:opacity-50" onClick={() => void confirm()} disabled={pending || quoted.submission.body.quoteAuthority.costDreamcoins > quoted.quote.balance}>{pending ? "Confirming request…" : "Confirm and generate video"}</button>
       </div> : <button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-black disabled:opacity-50" onClick={() => void quote()} disabled={pending || !prompt.trim() || capability === null}>
         {pending ? <Loader2 className="size-4 animate-spin" /> : null}{pending ? "Checking price…" : "Check video price"}
