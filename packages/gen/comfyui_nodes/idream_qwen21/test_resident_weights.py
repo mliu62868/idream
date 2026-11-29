@@ -123,5 +123,39 @@ class ResidentWeightsTests(unittest.TestCase):
         sibling.detach()
 
 
+class ResidentNodeMemoryTests(unittest.TestCase):
+    """The node frees cached models first and never fails a job for lack of memory."""
+
+    def run_prepare(self, free_before, free_after):
+        from unittest import mock
+        import comfy.model_management as mm
+        from comfy.ldm.qwen_image21.model import QwenImage21Transformer2DModel
+        from idream_qwen21 import resident
+        model = mock.Mock()
+        model.model_size.return_value = 10
+        model.get_model_object.return_value = object.__new__(QwenImage21Transformer2DModel)
+        frees = iter([free_before, free_after])
+        with mock.patch.object(mm, "get_torch_device", return_value=torch.device("mps")), \
+             mock.patch.object(mm, "get_free_memory", side_effect=lambda _device: next(frees)), \
+             mock.patch.object(mm, "free_memory") as free_memory, \
+             mock.patch.object(mm, "soft_empty_cache"), \
+             mock.patch.object(resident, "resident_int8_model", return_value="resident") as materialize, \
+             mock.patch("idream_qwen21.prefix_cache.reuse_qwen_prefix_cache", side_effect=lambda m: ("cached", m)):
+            result = resident.IDreamQwen21ResidentWeights().prepare(model)
+        return model, result, free_memory, materialize
+
+    def test_unloads_cached_models_before_materializing(self):
+        model, result, free_memory, materialize = self.run_prepare(5, 40)
+        free_memory.assert_called_once_with(30, torch.device("mps"))
+        materialize.assert_called_once()
+        self.assertEqual(result, (("cached", "resident"),))
+
+    def test_falls_back_to_emulated_weights_when_memory_stays_short(self):
+        model, result, free_memory, materialize = self.run_prepare(5, 20)
+        free_memory.assert_called_once()
+        materialize.assert_not_called()
+        self.assertEqual(result, (("cached", model),))
+
+
 if __name__ == "__main__":
     unittest.main()

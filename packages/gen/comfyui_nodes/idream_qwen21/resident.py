@@ -90,8 +90,24 @@ class IDreamQwen21ResidentWeights:
         device = comfy.model_management.get_torch_device()
         if device.type != "mps" or not isinstance(model.get_model_object("diffusion_model"), QwenImage21Transformer2DModel):
             raise ValueError("Resident Qwen weights require the Qwen 2.1 MPS runtime")
-        # The original quantized loader remains cached alongside the new weights.
-        if comfy.model_management.get_free_memory(device) < 3 * model.model_size():
-            raise ValueError("Insufficient unified memory for resident BF16 Qwen weights")
         from .prefix_cache import reuse_qwen_prefix_cache
+        # The original quantized loader remains cached alongside the new weights.
+        required = 3 * model.model_size()
+        if comfy.model_management.get_free_memory(device) < required:
+            # INTENT: by now the text encoder has produced its conditioning, yet it
+            #   (8.9 GB) and other cached models still occupy the shared pool. Let
+            #   ComfyUI unload them the way it would before any large load.
+            comfy.model_management.free_memory(required, device)
+            comfy.model_management.soft_empty_cache()
+        free = comfy.model_management.get_free_memory(device)
+        if free < required:
+            # INTENT: residency only speeds sampling up; the emulated INT8 path
+            #   computes bit-identical outputs (test_resident_weights). Seen
+            #   2026-11-29: after an LTX video and a long voice clip a paid chat
+            #   image failed here outright. Slower beats a failed, refunded image.
+            logging.warning(
+                "iDream resident INT8 skipped: %.1f GiB free, %.1f GiB required; sampling with emulated INT8 weights",
+                free / 1024**3, required / 1024**3,
+            )
+            return (reuse_qwen_prefix_cache(model),)
         return (reuse_qwen_prefix_cache(resident_int8_model(model, device)),)
