@@ -24,6 +24,7 @@ export interface ChatModelProfile {
 
 type Environment = Record<string, string | undefined>;
 
+export const DEFAULT_CHAT_MODEL = "Qwen4-35B-A3B-Unbound-MLX-6bit";
 export const INKLING_2_MINI_OQ8_MODEL = "Inkling-2-Mini-Unbound-v3-oQ8-mtp";
 const DEFAULT_BASE_URL = "http://127.0.0.1:8061/v1";
 const DEFAULT_TIMEOUT_MS = 45_000;
@@ -33,7 +34,7 @@ export function resolveChatModelProfile(
   source: Environment = process.env,
 ): ChatModelProfile {
   const provider = parseProvider(source.CHAT_MODEL_PROVIDER ?? "mock");
-  const defaultModel = source.CHAT_MODEL_NAME ?? INKLING_2_MINI_OQ8_MODEL;
+  const defaultModel = source.CHAT_MODEL_NAME ?? DEFAULT_CHAT_MODEL;
   const defaultTimeout = positiveInt(
     source.CHAT_MODEL_TIMEOUT_MS,
     DEFAULT_TIMEOUT_MS,

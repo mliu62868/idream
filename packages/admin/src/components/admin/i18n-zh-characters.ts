@@ -2396,6 +2396,8 @@ export const adminZhCharacters: Record<string, string> = {
   "Open system voice defaults": "打开系统默认声音",
   "Live without a Release": "不随发布、已在线上生效的改动",
   "Publishing does not include these changes. They are already live: {effect}": "发布不包含以下改动，它们已在线上生效：{effect}",
+  "Changes outside a Release": "不随发布生效的改动",
+  "Publishing does not include these changes. {effect}": "发布不包含以下改动。{effect}",
   "Activating a voice or switching back to the system default changes it right away.": "激活声音或改回系统默认声音，都会立即改变线上声音。",
   "Open Voice": "打开声音",
   "Chat media": "聊天素材",

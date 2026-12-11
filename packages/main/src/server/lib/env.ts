@@ -85,7 +85,7 @@ const EnvSchema = z.object({
   PIPELINE_CHAT_MODEL_DEFAULT: z
     .string()
     .min(1)
-    .default("Ornith-1.5-35B-A3B-Abliterated-MLX-8bit"),
+    .default("Qwen4-35B-A3B-Unbound-MLX-6bit"),
   PIPELINE_IMAGE_MODEL_DEFAULT: z.string().min(1).default("image-default"),
   PIPELINE_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
   // Voice clips arrive as WAV from both gateways; Main re-encodes to MP3 before

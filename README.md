@@ -236,7 +236,7 @@ usage receipt. Missing receipts keep usage unknown; a missing reasoning subtotal
 stays null while known prompt/completion totals remain usable. Reasoning is already
 included in completion totals and is never added again.
 Companion generation enables hidden reasoning on the configured Chat model.
-The default oMLX model is `Inkling-2-Mini-Unbound-v3-oQ8-mtp`.
+The default oMLX model is `Qwen4-35B-A3B-Unbound-MLX-6bit`.
 Its reasoning and answer share the prepared model output budget; Quick's 256-token
 answer setting must not cap that combined request. Reply length remains a product
 preference: this provider has no independent hard cap for visible tokens while
@@ -300,7 +300,7 @@ This applies pending migrations, including
 Configure Main's explicit `MEDIA_LIBRARY_EMBEDDING_*` route and matching vector
 dimensions before publishing/searching. `MEDIA_LIBRARY_RERANK_*` is optional;
 configured failures remain errors. Optional `MEDIA_LIBRARY_VISION_*` provides
-description suggestions. A Qwen3.5 vision route must support image inputs and
+description suggestions. A vision route (for example `Qwen4-35B-A3B-Unbound-MLX-6bit`) must support image inputs and
 JSON-object responses with thinking disabled; see Main's environment examples.
 Re-save/publish entries after changing the embedding model or dimensions.
 

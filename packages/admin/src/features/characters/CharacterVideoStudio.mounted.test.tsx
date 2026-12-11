@@ -879,9 +879,12 @@ describe("Character Video Studio", () => {
       setter?.call(motionBrief, "Locked motion brief for response recovery");
       motionBrief?.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const firstCreate = [...container.querySelectorAll("button")]
+    const createButton = () => [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find((button) => button.textContent?.includes("Create video"));
-    await act(async () => firstCreate?.click());
+    // "New video" renders while the first list read is still loading, and Create stays
+    // disabled until it settles; clicking earlier is silently ignored.
+    await waitUntil(() => createButton()?.disabled === false);
+    await act(async () => createButton()?.click());
     await waitUntil(() => container.textContent?.includes("outcome is unknown") === true);
 
     const firstCall = adminV2Request.mock.calls.find(

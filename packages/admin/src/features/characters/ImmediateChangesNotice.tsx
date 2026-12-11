@@ -30,15 +30,19 @@ export function ImmediateChangesNotice({ data }: { data: CharacterWorkspaceDetai
   const voice = data.voice;
   const liveProvider = voice.activeProfile?.provider ?? voice.systemDefaults.provider;
   const linkClass = "font-semibold text-[var(--ad-ink)] underline";
+  // INTENT: 从未上线的草稿没有「线上」可言；说「已在线上生效」会让演示/运营误以为角色已对客户可见。
+  const customersCanSee = data.serving?.state === "live" || data.serving?.state === "paused";
   return (
     <section
       aria-labelledby="immediate-changes-title"
       className="rounded-lg border border-[var(--ad-yellow-text)]/30 bg-[var(--ad-yellow-bg)]/40 p-4 text-sm"
       data-testid="immediate-changes-notice"
     >
-      <h3 className="font-semibold" id="immediate-changes-title">{t("Live without a Release")}</h3>
+      <h3 className="font-semibold" id="immediate-changes-title">{t(customersCanSee ? "Live without a Release" : "Changes outside a Release")}</h3>
       <p className="mt-1 text-xs leading-5 text-[var(--ad-text-muted)]">
-        {t("Publishing does not include these changes. They are already live: {effect}", { effect: t(CHARACTER_IMMEDIATE_EFFECT_COPY) })}
+        {customersCanSee
+          ? t("Publishing does not include these changes. They are already live: {effect}", { effect: t(CHARACTER_IMMEDIATE_EFFECT_COPY) })
+          : t("Publishing does not include these changes. {effect}", { effect: t(CHARACTER_IMMEDIATE_EFFECT_COPY) })}
       </p>
       <dl className="mt-3 grid gap-3 sm:grid-cols-2">
         {/* INVARIANT: dl > div 里只能直接放 dt / dd（WCAG definition-list），图标放进 dt。 */}
