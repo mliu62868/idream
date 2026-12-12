@@ -68,5 +68,21 @@ export const CREATE_SOUL_DETAIL_FIELDS = [
     ],
   },
   { label: "Hobbies", suggestions: ["Reading", "Music", "Cooking", "Gaming", "Hiking", "Photography", "Stargazing"] },
+  // INTENT: personality adjectives match the chat model's default companion
+  // voice, so on their own they make every Character sound alike. How someone
+  // talks and a line they would actually say are what tell Characters apart
+  // (ADR-18 §8). "Dialogue examples" is the heading the runtime annotates as
+  // tone illustrations rather than lines to repeat.
+  {
+    label: "Speech habits",
+    suggestions: [
+      "Short sentences and dry jokes", "Calls you by a nickname", "Answers questions with questions",
+      "Rambles, then catches herself", "Counts things out loud", "Swears cheerfully",
+      "Formal, precise wording", "Lots of pet names", "Talks in sports metaphors",
+      "Shares strange facts when nervous", "Long pauses before saying something real",
+      "Teases first, softens later",
+    ],
+  },
+  { label: "Dialogue examples", suggestions: [] },
   { label: "Fetishes and preferences", suggestions: ["Romance", "Playful flirting", "Praise", "Roleplay"] },
 ] as const;

@@ -21,7 +21,6 @@ import { COMPANION_PRODUCT_PROMPT_VERSION, type ChatModelProfile } from "@idream
 import { igrepVersion, probeIgrepLifecycle, type IgrepLifecycleProbeEvidence, type IgrepCommand } from "./igrep";
 import { probeCompanionBridges } from "./engine";
 import { OpenAiCompatibleAdapter } from "./openai-adapter";
-import { llmProfileClaimVerifier } from "./profile-evidence";
 import { probeCompanionRetrieval } from "./retrieval-probe";
 import { COMPANION_CORE_PACKAGES, companionCompositionDigest, companionIgrepConfig, companionIgrepRoutes } from "./composition";
 
@@ -248,7 +247,7 @@ export function createReadinessProbe(options: ReadinessOptions): (force?: boolea
       await runtimeProof("provider", () => (options.providerWarmup ?? warmProvider)(options.config, profile));
       const verification = await runtimeProof("memory", () => options.memoryLifecycleProbe
         ? options.memoryLifecycleProbe(cli)
-        : probeIgrepLifecycle(cli, { verifyClaim: llmProfileClaimVerifier(options.config.igrepLlm) }));
+        : probeIgrepLifecycle(cli, {}));
       await runtimeProof("bridge", () => (options.bridgeProbe ?? probeCompanionBridges)(bridgeInvocation(profile, privateDigest)));
       // This independently executes compaction, exact by-id recall, semantic
       // archive search, local retrieval and usage aggregation in production composition.

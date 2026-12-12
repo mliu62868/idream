@@ -49,8 +49,8 @@ type WorkflowSync = (input: {
 export function bindLocalizedEditSampling(
   graph: ComfyDescriptor["apiPrompt"], descriptor: ComfyDescriptor, maskFilename: string,
 ) {
-  const supported = (descriptor.workflowKey === "qwen-image-edit-img2img" && descriptor.version === 6)
-    || (descriptor.workflowKey === "qwen-image-edit-multi-reference" && descriptor.version === 8);
+  const supported = (descriptor.workflowKey === "qwen-image-edit-img2img" && descriptor.version === 7)
+    || (descriptor.workflowKey === "qwen-image-edit-multi-reference" && descriptor.version === 9);
   if (!supported || graph["2"]?.class_type !== "KSampler" || graph["9"]?.class_type !== "ImageScale" ||
     graph["5"]?.class_type !== "IDreamQwen21VAELoader" || JSON.stringify(graph["2"].inputs.latent_image) !== '["3",2]') {
     throw new Error("Localized sampling requires the pinned Qwen source/VAE/sampler graph");

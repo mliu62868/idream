@@ -21,15 +21,15 @@ vi.mock("@/server/lib/db", () => ({ prisma: probeDb }));
 afterEach(() => vi.resetAllMocks());
 
 describe("generation model candidate authority", () => {
-  it("pins the active default to the exact RedCraft ComfyUI route and source hash", () => {
+  it("pins the active default to the exact Qwen 2.1 Omni ComfyUI route and source hash", () => {
     expect(generationModelCandidateDefinitions).toEqual([
       {
-        key: "redcraft_default",
+        key: "qwen21_omni_default",
         profileKey: "profile_image_default_v1",
         expectedRunner: "comfyui",
         expectedPipelineModel: "redcraft-qw21t",
         expectedWorkflowKey: "redcraft-qw21t",
-        expectedSourceSha256: "712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f",
+        expectedSourceSha256: "90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e",
         minSampleCount: 1,
         requireActive: true,
         requireConsistency: false,
@@ -60,7 +60,7 @@ describe("generation model candidate authority", () => {
       },
     ]);
     const report = await runGenerationModelCandidateProbe({
-      candidateKeys: ["redcraft_default"], report: null, requireReady: false,
+      candidateKeys: ["qwen21_omni_default"], report: null, requireReady: false,
     });
     expect(probeDb.generationModelProfile.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -79,7 +79,7 @@ describe("generation model candidate authority", () => {
   it("reports a missing active profile without inventing a seed row ID", async () => {
     probeDb.generationModelProfile.findMany.mockResolvedValue([]);
     const report = await runGenerationModelCandidateProbe({
-      candidateKeys: ["redcraft_default"], report: null, requireReady: false,
+      candidateKeys: ["qwen21_omni_default"], report: null, requireReady: false,
     });
     expect(report).toMatchObject({ ok: false });
     expect(report.candidates[0]).toMatchObject({

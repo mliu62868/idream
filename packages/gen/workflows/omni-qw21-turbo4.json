@@ -1,0 +1,235 @@
+{
+  "workflowKey": "omni-qw21-turbo4",
+  "modelId": "omni-qw21-turbo4",
+  "backendKind": "comfyui",
+  "comfyWorkflow": {
+    "id": "6f0a2c1e-4b7d-4e2a-9c3f-0d1e2f3a4b5c",
+    "name": "iDream · Qwen-Image 2.1 Uncensored Omni · 4-step Fast Preview"
+  },
+  "version": 1,
+  "negativePromptMode": "positive_instruction",
+  "capabilities": [
+    "textToImage",
+    "stableSeed"
+  ],
+  "identity": {
+    "mode": "none",
+    "maxReferences": 0,
+    "acceptedRoles": [],
+    "supportsLookReference": false,
+    "supportsSourceImageWithIdentity": false
+  },
+  "quality": {
+    "maxCandidates": 2,
+    "evaluatorDimensions": [
+      "artifact",
+      "face_count",
+      "identity",
+      "intent"
+    ]
+  },
+  "apiPrompt": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "chatrlabs_omni_qw21_step90000_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "2": {
+      "class_type": "IDreamFreshCLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+        "type": "qwen_image",
+        "device": "mps"
+      }
+    },
+    "3": {
+      "class_type": "IDreamQwen21VAELoader",
+      "inputs": {
+        "vae_name": "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"
+      }
+    },
+    "4": {
+      "class_type": "QwenImage21Cache",
+      "inputs": {
+        "model": [
+          "1:resident",
+          0
+        ],
+        "device": "auto",
+        "dtype": "default"
+      }
+    },
+    "5": {
+      "class_type": "IDreamQwen21TextEncode",
+      "inputs": {
+        "clip": [
+          "2",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ],
+        "prompt": "",
+        "negative_prompt": "",
+        "resolution": 1024,
+        "cfg": 1
+      }
+    },
+    "6": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": 832,
+        "height": 1024,
+        "batch_size": 1
+      }
+    },
+    "7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "4:shift",
+          0
+        ],
+        "positive": [
+          "900:0",
+          0
+        ],
+        "negative": [
+          "5",
+          1
+        ],
+        "seed": 0,
+        "steps": 4,
+        "cfg": 1,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1,
+        "latent_image": [
+          "6",
+          0
+        ]
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "7",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ]
+      }
+    },
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "8",
+          0
+        ],
+        "filename_prefix": "idream_omni-turbo4_qw21t"
+      }
+    },
+    "900:0": {
+      "class_type": "IDreamUnloadOffDeviceModels",
+      "inputs": {
+        "passthrough": [
+          "5",
+          0
+        ],
+        "after": [
+          "5",
+          1
+        ],
+        "release": [
+          "2",
+          0
+        ]
+      }
+    },
+    "1:resident": {
+      "class_type": "IDreamQwen21ResidentWeights",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "lora_name": "chatrlabs-omni-turbo-4step-fp32.safetensors",
+        "lora_strength": 1.0
+      }
+    },
+    "4:shift": {
+      "class_type": "ModelSamplingFlux",
+      "inputs": {
+        "model": [
+          "4",
+          0
+        ],
+        "max_shift": 0.6935483870967742,
+        "base_shift": 0.5,
+        "width": 1024,
+        "height": 1024
+      }
+    }
+  },
+  "inputs": [
+    {
+      "key": "prompt",
+      "type": "text",
+      "target": {
+        "nodeId": "5",
+        "field": "prompt"
+      }
+    },
+    {
+      "key": "negative",
+      "type": "text",
+      "target": {
+        "nodeId": "5",
+        "field": "negative_prompt"
+      },
+      "default": ""
+    },
+    {
+      "key": "width",
+      "type": "int",
+      "target": {
+        "nodeId": "6",
+        "field": "width"
+      },
+      "default": 832
+    },
+    {
+      "key": "height",
+      "type": "int",
+      "target": {
+        "nodeId": "6",
+        "field": "height"
+      },
+      "default": 1024
+    },
+    {
+      "key": "seed",
+      "type": "int",
+      "target": {
+        "nodeId": "7",
+        "field": "seed"
+      }
+    },
+    {
+      "key": "steps",
+      "type": "int",
+      "target": {
+        "nodeId": "7",
+        "field": "steps"
+      },
+      "default": 4
+    }
+  ]
+}

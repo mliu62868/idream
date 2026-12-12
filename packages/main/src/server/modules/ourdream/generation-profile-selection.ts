@@ -514,7 +514,7 @@ function generationProfilePublicSelection(profile: {
   return jsonRecord(jsonRecord(profile.runnerConfig).publicSelection);
 }
 
-function generationProfileIsExplicitSelectionOnly(profile: {
+export function generationProfileIsExplicitSelectionOnly(profile: {
   readonly runnerConfig: Prisma.JsonValue | null;
 }) {
   return generationProfilePublicSelection(profile).explicitOnly === true;

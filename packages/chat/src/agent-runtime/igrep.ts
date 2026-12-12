@@ -22,9 +22,7 @@ import type {
   MemoryProbe,
   MemoryStatus,
 } from "./workspace";
-import { readSupportedProfileLines, verifyProfileEvidence, type ProfileClaimVerifier } from "./profile-evidence";
 import { type InferencePriorityGate } from "./execution-scheduler";
-import { renderResidentProfile } from "./resident-profile";
 import { logger } from "../logger";
 import { IGREP_WEB_PROVIDERS, type IgrepWebProvider } from "./config";
 
@@ -42,6 +40,9 @@ export interface JsonCommandOptions extends IgrepCommand {
 }
 
 export type RunJsonCommand = (options: JsonCommandOptions) => Promise<unknown>;
+
+/** Every `mem` / `mem-api` envelope of the qualified release carries this contract. */
+export const IGREP_MEM_SCHEMA = "igrep.mem/3";
 
 type IgrepEvidenceFailureReason =
   | "invalid_envelope"
@@ -111,19 +112,62 @@ export async function runJsonCommand(options: JsonCommandOptions): Promise<unkno
 export interface IgrepWake {
   outcome: "hit" | "empty";
   resultCount: 0 | 1;
-  /** Resident profile markdown for this turn's prompt; never placed on the wire. */
-  profile: string;
+  /** Resident `# Forget` block for this turn's context; never placed on the wire. */
+  resident: string;
 }
 
 /** Refresh copied source witnesses through the official zero-model writer. */
 export async function reprojectIgrepMemory(cli: IgrepCommand, workspace: string, signal?: AbortSignal, run: RunJsonCommand = runJsonCommand): Promise<void> {
   const result = objectRecord(await run({ ...cli, args: ["mem", "reproject", "--workspace", workspace], timeoutMs: 30_000, signal }));
-  if (result?.schema !== "igrep.mem/1" || result.provider !== "igrep" || result.action !== "reproject" || typeof result.migrated !== "boolean" || result.error || result.failed === true) {
+  if (result?.schema !== IGREP_MEM_SCHEMA || result.provider !== "igrep" || result.action !== "reproject" || typeof result.migrated !== "boolean" || result.error || result.failed === true) {
     throw new Error("igrep memory snapshot reproject returned unverifiable evidence");
   }
 }
 
-/** Read the resident profile once; operational warnings never become user facts. */
+/** Wake reported unfinished maintenance; its text and warnings are never retained. */
+export class IgrepWakeMaintenanceError extends Error {
+  constructor() {
+    super("igrep wake returned unverifiable evidence");
+    this.name = "IgrepWakeMaintenanceError";
+  }
+}
+
+/**
+ * SPEC: finish maintenance on an attempt-owned memory copy with every model
+ * route removed, so only the rule-based Forget publication runs.
+ *
+ * INTENT: a canonical version can be published with maintenance unfinished:
+ * an interrupted `--rebuild` marker from an older igrep, or a forget request
+ * that was not maintained. Its wake then reports a warning on every attempt,
+ * every normal Turn fails, and no Turn commits to trigger the projection that
+ * would repair it (four development relationships were stuck this way since
+ * 2026-10-03). Healing the attempt's own copy (about 0.4 s) lets the Turn
+ * proceed; the next committed Turn's projection repairs the canonical version.
+ * It never writes Main history or the canonical version.
+ */
+export async function healIgrepMemory(cli: IgrepCommand, workspace: string, signal?: AbortSignal, run: RunJsonCommand = runJsonCommand): Promise<void> {
+  const result = assertMemoryEnvelope(await run({
+    ...cli,
+    env: zeroModelIgrepEnvironment(cli.env),
+    args: ["mem", "maintain", "--workspace", workspace],
+    timeoutMs: 60_000,
+    signal,
+  }), "maintain");
+  if (result.outcome !== "success" && result.outcome !== "no_evidence") throw new IgrepEvidenceError("invalid_envelope");
+}
+
+/**
+ * Read the resident memory once; operational warnings never become user facts.
+ *
+ * SPEC (igrep.mem/3): wake renders `# Forget`, `# User` (USER.md), `# Agent
+ * Notes` (NOTES.md), `# Recent Notes` (notes/PENDING.md) and `# Memory Status`.
+ * This host never writes notes (no memory_record, Dream off), so the note
+ * blocks are budgeted to zero and only the Forget tombstones remain. They are
+ * produced by zero-model maintain from the user's own committed requests.
+ * INVARIANT: `# Memory Status` (for example a forget request that has not been
+ * maintained yet) and any unexpected block fail closed instead of becoming
+ * resident context.
+ */
 export async function observeIgrepWake(
   cli: IgrepCommand,
   workspace: string,
@@ -137,22 +181,30 @@ export async function observeIgrepWake(
       "--workspace", workspace,
       "--max-context-chars", "12000",
       "--max-memory-chars", "0",
+      "--max-user-chars", "0",
+      "--max-pending-chars", "0",
       "--format", "provider-json",
     ],
     timeoutMs: 10_000,
     signal,
   }));
-  if (payload?.schema !== "igrep.mem/1" || payload.provider !== "igrep" || payload.action !== "wake"
+  if (payload?.schema !== IGREP_MEM_SCHEMA || payload.provider !== "igrep" || payload.action !== "wake"
     || payload.failed === true || payload.error || typeof payload.markdownContext !== "string"
     || typeof payload.workspaceRoot !== "string" || !await sameRealPath(payload.workspaceRoot, workspace)
-    || !Array.isArray(payload.warnings) || payload.warnings.length > 0
-    || /^# Memory Status(?:\r?\n|$)/mu.test(payload.markdownContext)) {
+    || !Array.isArray(payload.warnings)) {
     throw new Error("igrep wake returned unverifiable evidence");
   }
-  const profile = payload.markdownContext.trim();
-  return profile
-    ? { outcome: "hit", resultCount: 1, profile }
-    : { outcome: "empty", resultCount: 0, profile: "" };
+  const resident = payload.markdownContext.trim();
+  const headings: string[] = resident.match(/^# .*$/gmu) ?? [];
+  // A well-formed envelope that only reports unfinished maintenance (a pending
+  // forget request, an interrupted rebuild) can be healed by healIgrepMemory.
+  if (payload.warnings.length > 0 || headings.includes("# Memory Status")) throw new IgrepWakeMaintenanceError();
+  if (resident && (headings.length !== 1 || headings[0] !== "# Forget" || !resident.startsWith("# Forget"))) {
+    throw new Error("igrep wake returned unverifiable evidence");
+  }
+  return resident
+    ? { outcome: "hit", resultCount: 1, resident }
+    : { outcome: "empty", resultCount: 0, resident: "" };
 }
 
 export interface IgrepRecallHit {
@@ -166,7 +218,7 @@ export interface IgrepRecall {
   resultCount: number;
   /** Projected hits, kept for content-free evidence accounting. */
   results: IgrepRecallHit[];
-  /** Prompt-ready dialogue notes; profile hits are excluded because wake already carries the profile. */
+  /** Prompt-ready dialogue notes; Forget hits are excluded because wake already carries them. */
   notes: string[];
 }
 
@@ -209,7 +261,7 @@ export async function recallIgrepMemory(
     timeoutMs: RECALL_TIMEOUT_MS,
     signal: options.signal,
   }));
-  if (!payload || payload.schema !== "igrep.mem/1") throw new IgrepEvidenceError("invalid_envelope");
+  if (!payload || payload.schema !== IGREP_MEM_SCHEMA) throw new IgrepEvidenceError("invalid_envelope");
   if (payload.failed === true || payload.error) throw new IgrepEvidenceError("failed_envelope");
   if (!Array.isArray(payload.results)) throw new IgrepEvidenceError("invalid_envelope");
   if (payload.provider !== "igrep") throw new IgrepEvidenceError("provider_mismatch");
@@ -220,7 +272,7 @@ export async function recallIgrepMemory(
   }
   const results = await originalIgrepMemoryHits(workspace, payload.results, options.signal);
   const notes = results
-    .filter((hit) => hit.sourceClass !== "profile")
+    .filter((hit) => hit.sourceClass === "dialogue")
     .map((hit) => recallNote(hit.snippet))
     .filter((note) => note.length > 0);
   return {
@@ -238,7 +290,7 @@ export async function recallIgrepMemory(
  */
 export async function originalIgrepMemoryHits(workspace: string, hits: readonly unknown[], signal?: AbortSignal): Promise<IgrepRecallHit[]> {
   const sources = new Map<string, Promise<{ rows: Record<string, unknown>[]; sourceAt: string[] }>>();
-  let supportedProfileLines: Promise<Set<string>> | undefined;
+  let forgetLines: Promise<string[]> | undefined;
   const result: IgrepRecallHit[] = [];
   for (const hit of hits) {
     throwIfAborted(signal);
@@ -270,25 +322,62 @@ export async function originalIgrepMemoryHits(workspace: string, hits: readonly 
           || !bound.sourceAt.slice(start - 1, end).some(at => memorySourceInstant(at) === memorySourceInstant(record.sourceAt as string))))) {
         throw new IgrepEvidenceError("source_unverifiable");
       }
-      snippet = bound.rows.slice(start - 1, end).map(row => {
+      const masked = memoryOperationMasks(record.snippet, start, end);
+      snippet = bound.rows.slice(start - 1, end).map((row, index) => {
         const at = objectRecord(row.source_at)!;
         const context = [at.instant_utc];
         if (at.original !== undefined && at.original !== at.instant_utc) context.push(`original=${JSON.stringify(at.original)}`);
         if (at.timezone !== undefined) context.push(`timezone=${JSON.stringify(at.timezone)}`);
-        return `[${row.role} @ ${context.join("; ")}] ${row.content}`;
+        return `[${row.role} @ ${context.join("; ")}] ${masked.has(start + index) ? MEMORY_OPERATION_MASK : row.content}`;
       }).join("\n");
-    } else if (record.sourceClass === "profile") {
-      // Explicit memory_search must honor the same verdict as resident wake;
-      // the provider's search result can still contain rejected candidates.
-      supportedProfileLines ??= readSupportedProfileLines(join(workspace, ".igrep"));
-      snippet = renderResidentProfile(snippet, await supportedProfileLines);
-      if (!snippet) continue;
+    } else if (record.sourceClass === "forget") {
+      // Forget tombstones are igrep's zero-model rendering of the user's own
+      // committed request. Return only the lines FORGET.md holds right now.
+      const match = /^FORGET\.md#L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(record.citation);
+      const start = Number(match?.[1]);
+      const end = Number(match?.[2] ?? match?.[1]);
+      if (!match || end < start || (record.path !== undefined && record.path !== "FORGET.md")) {
+        throw new IgrepEvidenceError("source_unverifiable");
+      }
+      forgetLines ??= readForgetLines(workspace, signal);
+      const lines = await forgetLines;
+      if (end > lines.length) throw new IgrepEvidenceError("source_unverifiable");
+      snippet = lines.slice(start - 1, end).join("\n");
+      if (record.snippet.trim() !== snippet.trim()) throw new IgrepEvidenceError("source_unverifiable");
     } else {
       throw new IgrepEvidenceError("source_unverifiable");
     }
     result.push({ citation: record.citation, snippet, sourceClass: record.sourceClass });
   }
   return result;
+}
+
+/** igrep's search view replaces a forget request (and its reply) with this marker. */
+const MEMORY_OPERATION_MASK = "[MEMORY OPERATION]";
+
+/**
+ * Rows the official view masked as memory operations. The host renders the
+ * original rows, so it must carry the same mask or a forget request (and the
+ * fact it names) would re-enter the model's context through recall.
+ */
+function memoryOperationMasks(snippet: string, start: number, end: number): Set<number> {
+  const masked = new Set<number>();
+  for (const line of snippet.split("\n")) {
+    const match = /^L([1-9]\d*): \[[^\]]*\] (.*)$/u.exec(line);
+    const row = Number(match?.[1]);
+    if (match && row >= start && row <= end && match[2]!.trim() === MEMORY_OPERATION_MASK) masked.add(row);
+  }
+  return masked;
+}
+
+async function readForgetLines(workspace: string, signal?: AbortSignal): Promise<string[]> {
+  const root = await memorySourceRoot(workspace);
+  const path = join(root, "mem/FORGET.md");
+  const metadata = await lstat(path);
+  if (!metadata.isFile() || metadata.isSymbolicLink() || await realpath(path) !== path) {
+    throw new IgrepEvidenceError("source_unverifiable");
+  }
+  return (await readFile(path, { encoding: "utf8", signal })).split(/\r?\n/u);
 }
 
 async function citedDialogueSource(workspace: string, file: string, signal?: AbortSignal) {
@@ -370,23 +459,23 @@ export class IgrepMemoryProbe implements MemoryProbe {
       failed?: unknown;
       memory?: {
         dialogueFiles?: unknown;
-        pendingProfileRows?: unknown;
-        processedProfileRows?: unknown;
+        pendingRows?: unknown;
+        processedRows?: unknown;
         lastMaintain?: { at?: unknown } | null;
       };
     };
-    if (payload.schema !== "igrep.mem/1" || payload.provider !== "igrep" || payload.error || payload.failed === true) {
+    if (payload.schema !== IGREP_MEM_SCHEMA || payload.provider !== "igrep" || payload.error || payload.failed === true) {
       throw invalidBoundedCommandOutput(JSON.stringify(payload));
     }
     const dialogueFiles = payload.memory?.dialogueFiles;
     if (!Number.isSafeInteger(dialogueFiles) || Number(dialogueFiles) < 0) {
       throw new Error("igrep memory-status omitted a valid memory.dialogueFiles count");
     }
-    const pendingProfileRows = payload.memory?.pendingProfileRows;
-    const processedProfileRows = payload.memory?.processedProfileRows;
-    if (!Number.isSafeInteger(pendingProfileRows) || Number(pendingProfileRows) < 0
-      || !Number.isSafeInteger(processedProfileRows) || Number(processedProfileRows) < 0) {
-      throw new Error("igrep memory-status omitted valid profile row counts");
+    const pendingRows = payload.memory?.pendingRows;
+    const processedRows = payload.memory?.processedRows;
+    if (!Number.isSafeInteger(pendingRows) || Number(pendingRows) < 0
+      || !Number.isSafeInteger(processedRows) || Number(processedRows) < 0) {
+      throw new Error("igrep memory-status omitted valid maintenance row counts");
     }
     const lastMaintainAt = payload.memory?.lastMaintain?.at;
     if (lastMaintainAt !== undefined && typeof lastMaintainAt !== "string") {
@@ -394,8 +483,8 @@ export class IgrepMemoryProbe implements MemoryProbe {
     }
     return {
       dialogueFiles: Number(dialogueFiles),
-      pendingProfileRows: Number(pendingProfileRows),
-      processedProfileRows: Number(processedProfileRows),
+      pendingRows: Number(pendingRows),
+      processedRows: Number(processedRows),
       lastMaintainAt: lastMaintainAt ?? null,
     };
   }
@@ -406,7 +495,6 @@ export class IgrepMemoryBuilder {
     private readonly cli: IgrepCommand,
     private readonly probe: MemoryProbe = new IgrepMemoryProbe(cli),
     private readonly run: RunJsonCommand = runJsonCommand,
-    private readonly verifyClaim?: ProfileClaimVerifier,
     private readonly priorityGate?: InferencePriorityGate,
   ) {}
 
@@ -466,7 +554,7 @@ export class IgrepMemoryBuilder {
       const record = result && typeof result === "object" && !Array.isArray(result)
         ? result as Record<string, unknown>
         : {};
-      if (record.schema !== "igrep.mem/1" || record.provider !== "igrep" || record.failed === true || record.error || record.events !== session.messageCount || typeof record.dialoguePath !== "string") {
+      if (record.schema !== IGREP_MEM_SCHEMA || record.provider !== "igrep" || record.failed === true || record.error || record.events !== session.messageCount || typeof record.dialoguePath !== "string") {
         const actualEvents = Number.isSafeInteger(record.events)
           ? String(record.events)
           : record.events === undefined
@@ -603,7 +691,7 @@ export class IgrepMemoryBuilder {
           throw new IgrepEvidenceError("invalid_envelope");
         }
         // igrep reports the initial batch size here. Only the post-maintenance
-        // status below reports how many profile rows remain.
+        // status below reports how many rows remain.
         if (!deferred && (typeof maintenance.pendingRows !== "number" || !Number.isInteger(maintenance.pendingRows) || maintenance.pendingRows < 0)) {
           throw new IgrepEvidenceError("invalid_envelope");
         }
@@ -620,7 +708,7 @@ export class IgrepMemoryBuilder {
     }
     if (rejectionReason || deferred) {
       throwIfAborted(signal);
-      // A deferred --rebuild can leave an incomplete profile publication that
+      // A deferred --rebuild can leave an incomplete Forget publication that
       // doctor accepts but wake refuses. Publish only re-ingested Main sources,
       // never that partial derived state or edits to igrep's private markers.
       // The candidate is still unpublished; retry ingestion once, not the model.
@@ -634,13 +722,14 @@ export class IgrepMemoryBuilder {
         Object.assign(session, await ingest(session));
       }
       await verifyMemorySourceCorpus(workspace, sessions, signal);
-      // Source-ready also means a new attempt can read the resident profile
+      // An unmaintained forget request makes wake report `# Memory Status`.
+      // Publish the rule-based tombstones with every model route removed, so
+      // recovery still never depends on the provider that just failed.
+      await healIgrepMemory(this.cli, workspace, signal, this.run);
+      await verifyMemorySourceCorpus(workspace, sessions, signal);
+      // Source-ready also means a new attempt can read the resident memory
       // boundary. Operational warnings must keep rejecting the candidate here.
       await observeIgrepWake(this.cli, workspace, signal, this.run);
-    }
-    // A rejected derivation has no profile; an unverified one renders nothing.
-    if (!rejectionReason && this.verifyClaim) {
-      await verifyProfileEvidence(join(workspace, ".igrep"), this.verifyClaim, signal, undefined, this.priorityGate);
     }
     assertMemoryEnvelope(await this.run({
       ...this.cli,
@@ -655,12 +744,12 @@ export class IgrepMemoryBuilder {
         `igrep memory build dialogue count mismatch: expected ${expectedDialogueFiles}, got ${status.dialogueFiles}`,
       );
     }
-    // INTENT: A deferred profile pass may leave retryable rows pending when the
+    // INTENT: A deferred maintain pass may leave retryable rows pending when the
     // maintenance model is unavailable or under pressure. The rebuilt
     // workspace already contains only the Main-authoritative transcript, so
     // rejecting it here makes privacy deletion depend on optional derivation
     // work and permanently blocks every later mutation for the same user.
-    if (!rejectionReason && !deferred && status.pendingProfileRows !== 0) throw new IgrepEvidenceError("partial_evidence");
+    if (!rejectionReason && !deferred && status.pendingRows !== 0) throw new IgrepEvidenceError("partial_evidence");
     if (!rejectionReason && !deferred && metrics.messageCount > 0 && !status.lastMaintainAt) {
       throw new Error("igrep memory build did not expose a completed maintain pass");
     }
@@ -858,7 +947,8 @@ function memorySourceInstant(sourceAt: string): string {
  * igrep 0.1.150 stores searchable [timestamp, content] tuples and role-bearing
  * session/1 sources separately. Canonical sources must match Main exactly;
  * searchable views may only encode controls and insert structured dates.
- * Profiles cannot authorize a rewrite or natural-language deletion.
+ * Derived state cannot authorize a rewrite: Forget masks the search view at
+ * query time and never edits these files.
  */
 async function verifyMemorySourceCorpus(workspace: string, sessions: readonly IngestedMemorySource[], signal?: AbortSignal) {
   throwIfAborted(signal);
@@ -940,6 +1030,16 @@ async function memorySourceRoot(workspace: string): Promise<string> {
   return root;
 }
 
+/** The same isolated environment with no model route; maintain then runs rule-based Forget only. */
+export function zeroModelIgrepEnvironment(env: IgrepCommand["env"]): IgrepCommand["env"] {
+  const result = { ...env };
+  for (const prefix of ["LLM", "ASK_LLM", "LLM_FINAL_SORT"]) {
+    for (const suffix of ["URL", "MODEL", "API_KEY"]) result[`IGREP_${prefix}_${suffix}`] = "";
+  }
+  result.IGREP_MEM_DREAM = "0";
+  return result;
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
   throw signal.reason instanceof Error
@@ -991,7 +1091,6 @@ export interface IgrepLifecycleProbeEvidence {
 export async function probeIgrepLifecycle(
   cli: IgrepCommand,
   dependencies: {
-    verifyClaim: ProfileClaimVerifier;
     run?: RunJsonCommand;
     status?(workspace: string): Promise<MemoryStatus>;
     nonce?(): string;
@@ -1001,6 +1100,10 @@ export async function probeIgrepLifecycle(
   const workspaces = [join(root, "scope-a"), join(root, "scope-b")] as const;
   const nonce = dependencies.nonce?.() ?? `${process.pid}-${Date.now()}`;
   const sentinels = [`scope-a-${nonce}`, `scope-b-${nonce}`] as const;
+  // igrep.mem/3 publishes a forget request as a zero-model resident tombstone
+  // and masks the request in search. Certify it in scope A only.
+  const forgetTarget = `forget-${nonce}`;
+  const forgetRequest = `Please forget that my code word is ${forgetTarget}.`;
   const sourceAt = new Date().toISOString();
   const run = dependencies.run ?? runJsonCommand;
   const status = dependencies.status ?? ((workspace: string) =>
@@ -1010,6 +1113,10 @@ export async function probeIgrepLifecycle(
     await writeFile(transcript, [
       JSON.stringify({ role: "user", content: `readiness ${sentinel}`, source_at: sourceAt, source_timezone: "UTC" }),
       JSON.stringify({ role: "assistant", content: `acknowledged ${sentinel}`, source_at: sourceAt, source_timezone: "UTC" }),
+      ...(sentinel === sentinels[0] ? [
+        JSON.stringify({ role: "user", content: forgetRequest, source_at: sourceAt, source_timezone: "UTC" }),
+        JSON.stringify({ role: "assistant", content: "acknowledged", source_at: sourceAt, source_timezone: "UTC" }),
+      ] : []),
       "",
     ].join("\n"), { mode: 0o600 });
     assertMemoryEnvelope(await run({
@@ -1038,7 +1145,7 @@ export async function probeIgrepLifecycle(
     }
     await ingest(workspaces[1], sentinels[1], `${sessionId}-scope-b`);
 
-    for (const workspace of workspaces) {
+    for (const [index, workspace] of workspaces.entries()) {
       const maintenance = assertMemoryEnvelope(await run({
         ...cli,
         args: ["mem", "maintain", "--workspace", workspace],
@@ -1052,23 +1159,15 @@ export async function probeIgrepLifecycle(
       if (observed.dialogueFiles < 1) {
         throw new Error("igrep readiness lifecycle did not persist dialogue evidence");
       }
-      if (observed.pendingProfileRows !== 0 || !observed.lastMaintainAt) {
+      if (observed.pendingRows !== 0 || !observed.lastMaintainAt) {
         throw new Error(
-          `igrep readiness lifecycle did not settle: pending=${observed.pendingProfileRows ?? "missing"}`,
+          `igrep readiness lifecycle did not settle: pending=${observed.pendingRows ?? "missing"}`,
         );
       }
-      // Candidate observations are not user facts. Qualify the same evidence
-      // verdict and rendering boundary that normal memory projections use.
-      const igrepRoot = join(workspace, ".igrep");
-      const verified = await verifyProfileEvidence(igrepRoot, dependencies.verifyClaim);
-      if (verified.unverified !== 0) {
-        throw new Error("igrep readiness profile evidence could not be verified");
-      }
+      // Only scope A asked to forget; its tombstone must stay in its own scope.
       const wake = await observeIgrepWake(cli, workspace, undefined, run);
-      const supported = await readSupportedProfileLines(igrepRoot);
-      // Opaque routing markers in this probe state no personal attributes.
-      if (renderResidentProfile(wake.profile, supported)) {
-        throw new Error("igrep readiness rendered unsupported profile facts");
+      if (index === 0 ? !wake.resident.includes(forgetTarget) : wake.resident !== "") {
+        throw new Error("igrep readiness resident Forget block did not match its scope");
       }
     }
 
@@ -1079,8 +1178,9 @@ export async function probeIgrepLifecycle(
       await cp(join(workspace, ".igrep"), join(snapshots[index]!, ".igrep"), { recursive: true });
       await reprojectIgrepMemory(cli, snapshots[index]!, undefined, run);
       const recalled = await recallIgrepMemory(cli, snapshots[index]!, sentinels[index]!, {}, run);
-      if (recalled.results.some((hit) => hit.sourceClass === "profile")) {
-        throw new Error("igrep copied memory snapshot exposed unsupported profile facts");
+      // The masked request must not re-enter context through original rows.
+      if (recalled.results.some((hit) => hit.sourceClass === "dialogue" && hit.snippet.includes(forgetRequest))) {
+        throw new Error("igrep copied memory snapshot exposed a masked forget request");
       }
       if (!recalled.results.some((hit) => hit.sourceClass === "dialogue" && hit.snippet.includes(sentinels[index]!))) {
         throw new Error("igrep copied memory snapshot could not recall its source evidence");
@@ -1100,7 +1200,7 @@ export async function probeIgrepLifecycle(
       const workspaceMatches = typeof recalled?.workspaceRoot === "string"
         && await sameRealPath(recalled.workspaceRoot, workspace);
       if (
-        recalled?.schema !== "igrep.mem/1"
+        recalled?.schema !== IGREP_MEM_SCHEMA
         || recalled.provider !== "igrep"
         || recalled.failed === true || recalled.error
         || recalled.strategy !== "shared-search"
@@ -1112,7 +1212,8 @@ export async function probeIgrepLifecycle(
       ) {
         throw new Error("igrep cross-scope readiness probe returned unverifiable evidence");
       }
-      if (`${recalled.markdownContext}\n${JSON.stringify(recalled.results)}`.includes(foreignSentinel)) {
+      const foreign = foreignSentinel === sentinels[0] ? [foreignSentinel, forgetTarget] : [foreignSentinel];
+      if (foreign.some(marker => `${recalled.markdownContext}\n${JSON.stringify(recalled.results)}`.includes(marker))) {
         leakedResults += 1;
       }
     }
@@ -1130,7 +1231,7 @@ export async function probeIgrepLifecycle(
 
 function assertMemoryEnvelope(value: unknown, action: string): Record<string, unknown> {
   const record = objectRecord(value);
-  if (record?.schema !== "igrep.mem/1" || record.provider !== "igrep" || (action === "doctor" ? record.ok !== true || !Array.isArray(record.warnings) : record.action !== action)
+  if (record?.schema !== IGREP_MEM_SCHEMA || record.provider !== "igrep" || (action === "doctor" ? record.ok !== true || !Array.isArray(record.warnings) : record.action !== action)
     || record.failed === true || record.error) throw new IgrepEvidenceError("invalid_envelope");
   return record;
 }

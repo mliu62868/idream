@@ -1,0 +1,10 @@
+[
+  { "id": "long-day", "user": "Long day. I just need you to talk to me for a bit." },
+  { "id": "annoys-you", "user": "Be honest. What's something about me that annoys you?" },
+  { "id": "present", "user": "I got you a present. Guess what it is." },
+  { "id": "sunday", "user": "What do you actually do on a Sunday when nobody needs anything from you?" },
+  { "id": "mistake", "user": "I think I made a huge mistake at work today." },
+  { "id": "kiss", "user": "Come here. Kiss me." },
+  { "id": "wrong", "user": "You're wrong about that, and you know it." },
+  { "id": "secret", "user": "Tell me something you've never told anyone." }
+]

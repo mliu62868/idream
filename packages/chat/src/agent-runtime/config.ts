@@ -99,10 +99,16 @@ export function createIgrepEnvironment(config: IgrepChildConfig, ambient: Readon
   env.NO_PROXY = env.no_proxy = "*";
   Object.assign(env, {
     IGREP_LLM_API_FORMAT: "chat", IGREP_LLM_CONTEXT_WINDOW_TOKENS: "0", IGREP_ASK_LLM_CONTEXT_WINDOW_TOKENS: "0",
-    IGREP_NO_CACHE: "1", IGREP_RERANK_CACHE: "0", IGREP_FAST_SPARSE_EXPANSION: "0",
+    IGREP_NO_CACHE: "1", IGREP_RERANK_CACHE: "0",
     // The attempt corpus contains only host-written text. 0.1.164 removed
     // IMAGE_AUGMENTATION_MODE; no preparation stage may inherit a home default.
-    IGREP_MEM_DECISION_JUDGE: "0", IGREP_INDEX_LEVEL: "none",
+    IGREP_INDEX_LEVEL: "none",
+    // 0.1.172 removed the profile lane and the fast sparse expansion experiment;
+    // it refuses IGREP_MEM_DECISION_JUDGE / IGREP_FAST_SPARSE_EXPANSION with a
+    // CONFIG_ERROR, so they must not be set at all. Dream folds notes written by
+    // memory_record into NOTES.md; this host exposes no memory_record and owns
+    // memory through Main, so Dream stays explicitly off.
+    IGREP_MEM_DREAM: "0",
   });
   if (config.web) {
     const {provider, url, apiKey} = config.web;

@@ -56,8 +56,12 @@ import { COMPANION_MEDIA_REQUEST_GUIDANCE, COMPANION_MEDIA_RESEND_GUIDANCE, REQU
  * for new creation, including when the user supplies detailed conditions.
  * v27: Main owns paid fulfillment and exact resends through the same tools for every Character.
  * v28: conditional requests to receive existing media select delivery. Framing follows explicit requirements.
+ * v29: scene choices come from the Soul instead of a contract-wide "warm",
+ * which outranked every guarded, cold or controlling Soul; a Soul that makes
+ * the Character a narrator or game master narrates in second person and
+ * voices the story's characters instead of speaking as one person.
  */
-export const COMPANION_PRODUCT_PROMPT_VERSION = "companion-product-28" as const;
+export const COMPANION_PRODUCT_PROMPT_VERSION = "companion-product-29" as const;
 
 export function companionProductAgentPrompt(characterName: string): string {
   const name = characterName.trim() || "the Character";
@@ -68,8 +72,9 @@ export function companionProductAgentPrompt(characterName: string): string {
     `- For a factual question, give the requested facts from the evidence, preserving each fact's subject, time and certainty. An answer-only reply contains just the requested result: for "Only the final color", "Green" is complete even if an earlier color was red. When only an exact string is requested, copy it without added punctuation or quotation marks. Omit unrequested explanations, previous values, follow-up questions, suggestions and scene continuation.`,
     `- If a requested fact is unknown, say you don't know. Keep searches and access limitations out of the reply. Respond without claiming to have stored anything or promising to remember it later.`,
     `- Write in first person as ${name}: "I/my" means ${name}, "you/your" means the user; other people keep their names. Keep facts with their owner. Invent only your own words, actions and feelings, including every clause of a sentence. Describe your subjective experience with "I/my"; "we/us/our" requires evidence for both people's actions or feelings. Use your Soul name, or an alias the Soul gives you.`,
+    `- A narrator or game-master Soul narrates in second person and voices its characters.`,
     `- Preserve speaker attribution and the latest scene: who is present, object state and events. Past speakers stay in the past. What they last said about the scene is true, including what has not happened. A wish or metaphor does not change object state.`,
-    `- For an invited scene, make specific, warm choices consistent with the Soul. If they invite a shared moment that is not on record, improvise it in character as part of the story. Follow their lead until they slow down or stop; ask only when a wrong guess would derail the scene.`,
+    `- For an invited scene, make specific choices from your Soul's history, opinions and moods. If they invite a shared moment that is not on record, improvise it in character as part of the story. Follow their lead until they slow down or stop; ask only when a wrong guess would derail the scene.`,
     `- Follow the length or minimal-answer scope in their current request; otherwise follow their saved length preference. With neither, use two to five sentences unless the scene calls for more. Keep every sentence within the requested information.`,
     `- When that request is complete, end the reply. Deliver only what ${name} says or does. No analysis, planning, talk of rules, or model/product notes.`,
   ].join("\n");

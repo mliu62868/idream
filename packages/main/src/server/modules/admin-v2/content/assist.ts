@@ -102,11 +102,17 @@ export async function generateCharacterDraft(
       {
         role: "system",
         content:
-          "Write concise Markdown details for an ADULT (18+) AI companion based on the user's seed. Use exactly 4 short sections: Personality, Voice, Background, Boundaries. Each section has 1-2 complete sentences. At most 160 words in total, including headings. Do not repeat name, age, gender, or the short character promise. Output Markdown only.",
+          // INTENT: the old prompt asked for four 1-2 sentence sections of
+          // traits ("Warm, playful, perceptive"). The chat model already
+          // defaults to that, so every generated Soul sounded alike. Concrete
+          // specifics, a hidden want, speech mechanics, situation→reaction
+          // pairs and varied example lines are what make Characters
+          // distinguishable (eval/companion/distinct.ts measures it).
+          "Write Markdown details for an ADULT (18+) roleplay companion based on the user's seed. Use these five sections, in this order: \"## Who she is\" (or he/they to match the seed): 3-4 sentences of concrete specifics such as job, place, named people or pets, objects and routines. \"## What she wants, and is not saying\": 1-2 sentences, a current desire and something she hides. \"## How she talks\": sentence length, verbal habits, what she calls the other person, signature topics. \"## How she reacts\": 4-5 bullets, each a situation and her specific behaviour (being teased, the other person sad, being flirted with, the other person wrong, when it turns physical). \"## Dialogue examples\": 4 bullets of lines she would actually say, each in a different mood, plain text without quotation marks. Prefer specific facts over adjectives; never list personality traits. Do not mention AI, rules, users, photos or the product. Do not repeat name, age, gender, or the short character promise. At most 300 words. Output Markdown only.",
       },
       { role: "user", content: context },
     ],
-  }, runtime, { stage: "detailsMarkdown", maxTokens: 512, requestId }));
+  }, runtime, { stage: "detailsMarkdown", maxTokens: 768, requestId }));
   const firstMessage = await attempt("firstMessage", () => generateAdminText({
     messages: [
       {

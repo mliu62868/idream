@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { WakeProfileCache } from "./wake-cache";
 
-const wake = (profile: string) => ({ outcome: "hit" as const, resultCount: 1 as const, profile });
+const wake = (resident: string) => ({ outcome: "hit" as const, resultCount: 1 as const, resident });
 const alice = { userId: "alice", characterId: "mira" };
 
 describe("WakeProfileCache", () => {
@@ -9,7 +9,7 @@ describe("WakeProfileCache", () => {
     const cache = new WakeProfileCache(4);
     const { token } = cache.lookup("/v/1", alice);
     cache.store(token, "/v/1", alice, wake("likes tea"));
-    expect(cache.lookup("/v/1", alice).wake?.profile).toBe("likes tea");
+    expect(cache.lookup("/v/1", alice).wake?.resident).toBe("likes tea");
     expect(cache.lookup("/v/2", alice).wake).toBeUndefined();
     expect(cache.lookup("/v/1", { userId: "bob", characterId: "mira" }).wake).toBeUndefined();
     expect(cache.lookup("/v/1", { userId: "alice", characterId: "other" }).wake).toBeUndefined();
@@ -22,7 +22,7 @@ describe("WakeProfileCache", () => {
     cache.store(cache.lookup("/v/3", alice).token, "/v/3", alice, wake("/v/3"));
     expect(cache.size).toBe(2);
     expect(cache.lookup("/v/2", alice).wake).toBeUndefined();
-    expect(cache.lookup("/v/1", alice).wake?.profile).toBe("/v/1");
+    expect(cache.lookup("/v/1", alice).wake?.resident).toBe("/v/1");
   });
 
   it("drops a relationship or a whole user and refuses stores taken before invalidation", () => {

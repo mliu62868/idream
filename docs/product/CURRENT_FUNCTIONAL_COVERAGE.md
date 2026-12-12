@@ -42,7 +42,7 @@ Scene 后续仍按有界筛选与独立 holdout 取得资格，不改 gold 或�
 
 ### 2026-11-21 统一媒体工具本地验证
 
-UTC 06:24 在隔离数据库和测试账号中运行，源码为 `idream-worktree-c171ebc3106d097ebab664bfd1bf2e6df23f32a957e21510dac90ddc918da28a`，行为契约为 `companion-product-27`。Chat 使用 `Ornith-1.5-35B-A3B-Abliterated-MLX-8bit`。Gen 使用真实 ComfyUI/MPS，工作流 `redcraft-qw21t@3`，配置 `profile_image_default_v1@8`，权重 `fineview_qw21_turbo_fixed_int8.safetensors`。冷生成一张 1472×832 场景图，6 步，seed `1807046981`。
+UTC 06:24 在隔离数据库和测试账号中运行，源码为 `idream-worktree-c171ebc3106d097ebab664bfd1bf2e6df23f32a957e21510dac90ddc918da28a`，行为契约为 `companion-product-27`。Chat 使用 `Ornith-1.5-35B-A3B-Abliterated-MLX-8bit`。Gen 使用真实 ComfyUI/MPS，工作流 `redcraft-qw21t@3`，配置 `profile_image_default_v1@8`，权重 `fineview_qw21_turbo_fixed_int8.safetensors`。（2026-12-12 起图片默认已切换为 Qwen-Image-2.1-Uncensored-Omni，`redcraft-qw21t@4`、8 步，此段为切换前证据。）冷生成一张 1472×832 场景图，6 步，seed `1807046981`。
 
 | 阶段 | 实测耗时 |
 | --- | ---: |

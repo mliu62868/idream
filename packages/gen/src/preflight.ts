@@ -44,17 +44,28 @@ type Problem = { workflow: string; detail: string };
 const FP8_DTYPES = new Set(["fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"]);
 
 // INVARIANT: all four image workflows share these qualified model bytes;
-// selectable filenames alone cannot establish the FineView/ConvRot/VAE recipe.
-const REDCRAFT_IMAGE_WORKFLOWS = new Set([
+// selectable filenames alone cannot establish the Omni/Turbo LoRA/ConvRot/VAE recipe.
+const QWEN21_IMAGE_WORKFLOWS = new Set([
   "redcraft-qw21t",
   "qwen-image-edit-img2img",
   "qwen-image-edit-multi-reference",
   "qwen-image-edit-multi-identity",
+  "omni-qw21-turbo4",
 ]);
-const REDCRAFT_QW21T_MODEL_ASSETS = [
+const QWEN21_IMAGE_MODEL_ASSETS = [
   {
-    path: "diffusion_models/fineview_qw21_turbo_fixed_int8.safetensors",
-    sha256: "712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f",
+    path: "diffusion_models/chatrlabs_omni_qw21_step90000_int8_convrot.safetensors",
+    sha256: "90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e",
+  },
+  {
+    // Merged into the resident BF16 weights by IDreamQwen21ResidentWeights.
+    path: "loras/chatrlabs-omni-turbo-8step-fp32.safetensors",
+    sha256: "77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43",
+  },
+  {
+    // Fast preview route (omni-qw21-turbo4): the four-step variant, merged the same way.
+    path: "loras/chatrlabs-omni-turbo-4step-fp32.safetensors",
+    sha256: "9d46f2cfcf01d6980017b72e2ea11ab6ca937cd9495cb9185665e352fba543fc",
   },
   {
     path: "text_encoders/qwen3vl_8b_int8_convrot.safetensors",
@@ -122,7 +133,7 @@ async function main() {
   let checked = 0;
   let checkedNodeTypes = 0;
   let checkedModelAssets = 0;
-  let redcraftImagePresent = false;
+  let qwen21ImagePresent = false;
 
   for (const file of files) {
     let descriptor: Descriptor;
@@ -143,7 +154,7 @@ async function main() {
       : runner === "video-h3"
         ? env.COMFYUI_H3_API_URL
         : env.COMFYUI_VIDEO_API_URL;
-    redcraftImagePresent ||= runner === "image" && REDCRAFT_IMAGE_WORKFLOWS.has(descriptor.workflowKey ?? "");
+    qwen21ImagePresent ||= runner === "image" && QWEN21_IMAGE_WORKFLOWS.has(descriptor.workflowKey ?? "");
 
     for (const nodeType of requiredComfyNodeTypes(descriptor.apiPrompt)) {
       const nodeTypeKey = `${base}:${nodeType}`;
@@ -191,8 +202,8 @@ async function main() {
     }
   }
 
-  if (env.IMAGE_PROVIDER === "backend" && redcraftImagePresent) {
-    const assets = REDCRAFT_QW21T_MODEL_ASSETS;
+  if (env.IMAGE_PROVIDER === "backend" && qwen21ImagePresent) {
+    const assets = QWEN21_IMAGE_MODEL_ASSETS;
     const attestation = await attestPinnedModelAssets({
       modelRoot: env.COMFYUI_MODEL_ROOT,
       assets,

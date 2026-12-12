@@ -278,7 +278,7 @@ export function evaluateMigrationPostconditions(
   const failures: string[] = [];
   const premium = snapshot.premium;
   // Archived Premium revisions remain valid after the single-model cutover
-  // only when a fully published RedCraft default replaces their batch capacity.
+  // only when a fully published Qwen 2.1 Omni default replaces their batch capacity.
   const premiumShapeIsExact =
     premium.totalCount === 0 ||
     (premium.activeCount === 1 &&
@@ -425,14 +425,15 @@ WITH premium AS (
         AND replacement.runner = 'comfyui' AND replacement."requiredEntitlement" IS NULL
         AND replacement."pipelineModel" = 'redcraft-qw21t'
         AND replacement."workflowKey" = 'redcraft-qw21t'
-        AND replacement."maxCount" = 4 AND replacement.steps = 6
-        AND replacement.sampler = 'er_sde' AND replacement.scheduler = 'simple'
+        AND replacement."maxCount" = 4 AND replacement.steps = 8
+        AND replacement.sampler = 'euler' AND replacement.scheduler = 'simple'
         AND replacement."cfgScale" = 1 AND replacement."modelFormat" = 'safetensors'
         AND replacement."convertedModelPath" IS NULL
         AND replacement."runnerConfig" ->> 'apiModelId' = 'redcraft-qw21t'
-        AND replacement."runnerConfig" ->> 'workflowVersion' = '3'
+        AND replacement."runnerConfig" ->> 'workflowVersion' = '4'
         AND replacement."runnerConfig" ->> 'diffusionModelPath' = replacement."sourceModelPath"
-        AND replacement."runnerConfig" ->> 'diffusionModelSha256' = '712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f'
+        AND replacement."runnerConfig" ->> 'diffusionModelSha256' = '90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e'
+        AND replacement."runnerConfig" #>> '{turboLora,sha256}' = '77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43'
         AND replacement."runnerConfig" ->> 'textEncoderSha256' = '8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f'
         AND replacement."runnerConfig" ->> 'vaeSha256' = '36f56608b02077a50a08ea3dbcdb88351298ceba49948f41f9f87186378e6908'
         AND replacement."runnerConfig" #>> '{capabilities,textToImage}' = 'true'

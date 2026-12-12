@@ -72,3 +72,31 @@ bun eval/companion/run.ts --rescore path/results.jsonl  # 用当前确定性检�
 harness 会做特性探测：分别编译带选项和不带选项的版本，比较两者的消息摘要。如果摘要相同，说明当前源码还没有实现这个开关，`summary.json` 里的 `replyCueOptionSupported` 会是 `false`，报告中也会注明。这种情况下 off 组的结果和 on 组没有区别，不能当作 A/B 证据。
 
 做 A/B 时，在同一个 source revision 上分别跑 `--reply-cues on` 和 `--reply-cues off`，建议 `--samples 3` 以上，再按类别比较通过率。
+
+## 角色区分度（distinct.ts）
+
+`cases/` 里的 persona 用例只检查单个事实，测不出“已上线角色听起来像不像自己，还是都像同一个伴侣”。`distinct.ts` 补上这一项：
+
+```sh
+bun eval/companion/distinct.ts --set eval/companion/distinct/official-v1.json --samples 2
+```
+
+- 一个 set 文件（`distinct/*.json`）里的所有角色，回答 `distinct/probes.json` 里同一组探针消息。每条都走 `prepareCompanionTurn` 加真实 `OpenAiCompatibleAdapter`（即 run.ts 的 direct-adapter 执行器），历史里带开场白，不暴露工具。
+- **attribution**：评审模型看到同一探针下的 K 条回复，顺序已打乱、角色名已遮盖，再配上 `distinct/anchors.json` 里固定的 K 条角色定位，把每条回复归到一个定位上。准确率对比随机水平 1/K。anchors 对所有 set 都相同，Soul 写得更长不会让评审更容易。
+- **genericRate**：被评审标为“换个名字，任何温暖的伴侣都能这么说”的回复比例。
+- **meanPairwiseBigramJaccard**：同一探针下不同角色回复之间的词二元组重合度，确定性计算，越低说明声音越不同。
+
+`official-v1.json` 是 2026-12 改写前上线的官方 Soul（由当时 seed 的五个特质字段拼成），作为固定基线保留；`official-v2.json` 是改写后的版本。只在同一 source revision、同一目标与评审模型下比较不同 set。
+
+### 无锚点三元组（distinct-triplet.ts）
+
+attribution 的 anchors 取自旧 seed 的 `setup` 原文，而旧 Soul 的 `## Scenario` 段落一字不差就是这段话，所以这个分数偏向旧 Soul，不能用来比较“改写前后”。`distinct-triplet.ts` 复用已生成的回复重新评审，不再调用目标模型：每组给出三条回复，两条出自角色 A（回答两个不同探针），一条出自角色 B（回答第三个探针），名字遮盖、顺序打乱，由评审找出异类，随机水平 1/3。三条回复话题都不相同，只能靠稳定、可辨认的声音和个人素材认出同一个角色。所有 run 使用同一份三元组计划，可以做配对比较。
+
+```sh
+bun eval/companion/distinct-triplet.ts --runs dirA,dirB --triplets 120 [--start N --end M]
+```
+
+每次判定逐行写入各 run 目录下的 `triplets.jsonl`；评审服务中断后，可以用 `--start/--end` 补跑缺失的区间。
+
+另外要同时检查回复长度（`checks.ts` 的 `countSentences`）。Soul 写得更具体时，回复容易超出契约默认的 2–5 句。
+

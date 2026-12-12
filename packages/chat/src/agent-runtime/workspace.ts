@@ -27,8 +27,8 @@ import { assertNotFenced, fenceUser } from "../fence.js";
 
 export interface MemoryStatus {
   dialogueFiles: number;
-  pendingProfileRows?: number;
-  processedProfileRows?: number;
+  pendingRows?: number;
+  processedRows?: number;
   lastMaintainAt?: string | null;
 }
 

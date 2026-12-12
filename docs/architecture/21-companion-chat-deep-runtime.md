@@ -140,10 +140,11 @@ Companion Chat 只有两个需要独立生命周期的 module：Main 持有产�
 
 #### 6.5 attempt 记忆副本与 wake
 
-- normal attempt 从不可变 canonical 版本复制自己的记忆副本，复制使用 copy-on-write 克隆。新版 igrep 的检索视图绑定来源文件的物理 witness；副本在 wake / recall 前执行官方零模型 `mem reproject`，仅在自己拥有的副本中恢复绑定，不维护 profile、不写 Main 历史。Private 不执行此步骤，也不读写跨会话记忆。
+- normal attempt 从不可变 canonical 版本复制自己的记忆副本，复制使用 copy-on-write 克隆。新版 igrep 的检索视图绑定来源文件的物理 witness；副本在 wake / recall 前执行官方零模型 `mem reproject`，仅在自己拥有的副本中恢复绑定，不跑 maintain、不写 Main 历史。Private 不执行此步骤，也不读写跨会话记忆。
 - 普通 attempt 首轮前只执行一次可观测的官方 wake（可由缓存命中提供，观测带 `cache: "hit"`），并按当前消息执行 fast recall。`mem wake` 结果按不可变 canonical version 的 realpath 进程内缓存（LRU 256），relationship/user purge、账号擦除、rebuild promote 与 shutdown 使缓存失效，epoch 计数防止失效前发起的查询写回。
-- reproject 不能按版本共享：igrep 0.1.169 的检索视图绑定文件 inode/ctime，克隆出的已 reproject 副本仍会失效；共享目录又无法容纳每个 attempt 自己的 `knowledge/`（igrep 拒绝符号链接来源），因此每个 attempt 仍各自 reproject。workspace prepare、复制与 reproject 的耗时作为 content-free `runtime_observation` 进入 AgentRun journal，不发给 Main。
-- 预召回若返回检索不完整警告，必须失败，不能将缺失来源解释为记忆为空。自动预召回 empty 只记录观察，不额外指导角色声称没有记忆；去重后的空 notes 或 profile-only hit 不代表没有记忆，任何检索状态都不能否定当前原文、历史及已验证 profile。用户需要的原文仍可由 Agent 自选 `session_recall` 或 `memory_search` 取回。
+- reproject 不能按版本共享：igrep 0.1.169 起（0.1.172 复核）检索视图绑定文件 inode/ctime，克隆出的已 reproject 副本仍会失效；共享目录又无法容纳每个 attempt 自己的 `knowledge/`（igrep 拒绝符号链接来源），因此每个 attempt 仍各自 reproject。workspace prepare、复制与 reproject 的耗时作为 content-free `runtime_observation` 进入 AgentRun journal，不发给 Main。
+- 记忆契约为 `igrep.mem/3`（0.1.172）。上游已删除 profile 通道，不再有派生用户画像；宿主不暴露 `memory_record`，Dream 固定关闭（`IGREP_MEM_DREAM=0`），wake 将 `USER.md`、`NOTES.md`、`notes/PENDING.md` 预算置零。驻留记忆仅剩 `# Forget` 块：maintain 按规则从用户已提交的遗忘请求生成墓碑，不调用模型。其他块一律 fail closed；wake 只报告维护未完成（非空 `warnings` 或 `# Memory Status`，例如尚未 maintain 的遗忘请求、旧版中断的 rebuild 标记）时，attempt 在自己的副本上执行一次零模型 maintain，再重读 wake 和预召回，自愈结果不进 wake 缓存，并记 content-free `runtime_observation memory_heal`；自愈后仍未完成则 fail closed。canonical 版本由下一次提交 Turn 的投影修复。召回用原始行重渲染命中时，保留 igrep 视图中的 `[MEMORY OPERATION]` 遮罩；`memory_search` 返回的 Forget 命中须与 `FORGET.md` 当前行逐字一致。source-only 恢复在重新 ingest 后执行一次去掉全部模型路由的 maintain，以发布 Forget。子进程环境不得设置 0.1.172 已删除的 `IGREP_MEM_DECISION_JUDGE`、`IGREP_FAST_SPARSE_EXPANSION`，否则 CLI 以 `CONFIG_ERROR` 拒绝。
+- 预召回若返回检索不完整警告，必须失败，不能将缺失来源解释为记忆为空。自动预召回 empty 只记录观察，不额外指导角色声称没有记忆；去重后的空 notes 或 Forget-only hit 不代表没有记忆，任何检索状态都不能否定当前原文和历史。用户需要的原文仍可由 Agent 自选 `session_recall` 或 `memory_search` 取回。
 
 ### 7. 执行内核与预算
 
@@ -161,7 +162,7 @@ Companion Chat 只有两个需要独立生命周期的 module：Main 持有产�
 - 整条回复完成当前用户请求，并在完成后结束；“先回答”不能变成随后追加无关剧情的许可。角色语气与动作保持在用户指定的语言、长度、句数和内容范围内，不依靠输出后裁剪或通用格式重试补救。媒体附件与独立正文可以共同完成回复，但附件存在不能掩盖独立问题或故事的遗漏。
 - 普通历史对话按响应 Character 的 ID 投影：自己的话使用 `assistant` 且不加姓名前缀，其他 Character 的话使用带原姓名的 `user` 输入；原生工具调用与结果保留协议要求的角色。该投影仅作用于 provider 视角，不改 Main 原角色、speaker 归属或召回原文；预估预算与实际发送共用此投影。群聊历史的 Character 归属必须穿过 Pi 的不可变消息投影到达实际 provider 请求。
 - 仅在本角色最后一条完整回复之后，对另一 Character 已回答的历史用户消息标注已回答；本角色的原生 assistant 回复已闭合更早的输入，无需重复标记。Soul 中规范的 `## Dialogue examples` 标题仅在模型视图中注明为语气示例，不改不可变 Soul 内容及例句。
-- 请求把背景上下文和逐字保留的当前用户原文放在两个 `user` 消息中，工具往返在其后；背景有文本定界与历史状态说明。长期记忆的 resident profile 即使通过事实支持校验，也只作为历史上下文进入 `<context>`，不得把其中引用的旧用户指令提升到 system；system 仅保留静态记忆策略。显式 `memory_search` 返回的 profile 行与驻留画像使用相同的来源支持校验，不能绕过被拒绝的画像事实。
+- 请求把背景上下文和逐字保留的当前用户原文放在两个 `user` 消息中，工具往返在其后；背景有文本定界与历史状态说明。长期记忆的驻留 Forget 墓碑只作为历史上下文进入 `<context>`，由宿主自写框架说明，不得把其中引用的旧用户原话提升到 system；system 仅保留静态记忆策略。
 - 当前 Scene、偏好、预召回和当前用户请求在每个实际模型请求边界重新投影，保持原有来源与固定授权，不能被摘要替代。
 - 原生只读检索工具成功后（空结果也属于成功检索），后续生成请求末尾附带一条静态回复上下文，提醒模型按原请求回答、保留事实归属并在完成后结束。normal/private 均适用；该上下文不改写当前用户原文，不进入 Pi conversation、压缩材料或召回档案，也不新增修复模型调用；成功标记仅在当前 attempt 内有效，自动预召回和失败查询不触发。Pi 提前预留其输入成本，因此临界上下文可能更早压缩。
 - 没有真实媒体附件证明的空正文按正常结束或输出预算耗尽分类。
@@ -199,7 +200,7 @@ Companion Chat 只有两个需要独立生命周期的 module：Main 持有产�
 - 模型流只受首 token 与流空闲两个阶段超时约束，整轮统一受 AgentRun deadline/AbortSignal 约束。首 token 前仅受首字阶段约束，不能被较短的 idle 设置提前截断；首 token 计时从请求意图落盘后、物理派发前开始，本地写入由 AgentRun 总 deadline 约束。首 token 后只有真实文本、推理或工具名称/参数输出续期 idle；HTTP 字节、SSE 心跳和空 delta 不是模型进度；真实输出持续推进时允许超过首字窗口。不增加会中止仍在推进之流的固定 completion 墙钟。
 - 瞬时失败重试：adapter 对单次物理模型请求最多在进程内自动重试一次，前提是失败属于传输错误、首 token 超时或 HTTP 429/5xx，且该请求未产生任何输出进度（同上进度定义）。重试是一次新的物理请求，同样先落盘请求意图、事后记录用量；仍受 AgentRun deadline 与取消约束。其它失败不重试；Pi 的自动重试保持关闭；进程重启后的未知结果仍按第 8 节处理，不重放。
 - provider 的工具名分片先累计为完整当前名称再交给 Pi，参数按 delta 累积。SSE `[DONE]` 结束当前响应读取，不等待 HTTP EOF，也不放宽 finish reason、provider attribution 或用量核验。
-- 进程内 `ConcurrencyWaitQueue` 以 FIFO 即时唤醒等待容量（默认 `PI_CAPACITY_WAIT_MS=15000`），超时才返回 `CompanionCapacityError`。`InferencePriorityGate` 在前台实时 Turn 推理期间让后台 `mem maintain` 与 `profile-evidence` 礼让。Pi 与 Chat shared fate，依靠接纳暂停、bounded drain 与 PM2 整进程恢复。
+- 进程内 `ConcurrencyWaitQueue` 以 FIFO 即时唤醒等待容量（默认 `PI_CAPACITY_WAIT_MS=15000`），超时才返回 `CompanionCapacityError`。`InferencePriorityGate` 在前台实时 Turn 推理期间让后台 `mem maintain` 礼让。Pi 与 Chat shared fate，依靠接纳暂停、bounded drain 与 PM2 整进程恢复。
 
 ### 8. 恢复
 
@@ -226,7 +227,7 @@ Companion Chat 只有两个需要独立生命周期的 module：Main 持有产�
 
 ### 11. 版本、依赖与切换
 
-- 现行版本：执行 composition 80（`packages/chat/src/agent-runtime/composition.ts`）；行为契约 / 产品提示版本 `companion-product-28`（`packages/shared/src/chat/companion-agent-prompt.ts`）；`@earendil-works/pi-ai`、`pi-durable`、`chord` 精确固定 `1.5.2`；igrep CLI 固定 `0.1.169`（`scripts/setup-pi-companion.mjs`）。readiness 核验契约版本。
+- 现行版本：执行 composition 81（`packages/chat/src/agent-runtime/composition.ts`）；行为契约 / 产品提示版本 `companion-product-28`（`packages/shared/src/chat/companion-agent-prompt.ts`）；`@earendil-works/pi-ai`、`pi-durable`、`chord` 精确固定 `1.5.2`；igrep CLI 固定 `0.1.172`（`scripts/setup-pi-companion.mjs`），记忆契约 `igrep.mem/3`。readiness 核验契约版本。
 - Main 与 Chat 在排空原写入者后以同一 source revision 切换。切换是单次切换：经 PM2 wrapper 停止接纳、等待有界 drain 并停止旧 Main/Chat 写者，隔离旧 AgentRun/workspace 文件，执行 migration，再从同一源码启动服务和浏览器版本；不混跑旧写者。隔离不做不可恢复删除；历史不可变 proposal 保留原字段并精确重放，旧执行轨迹不转成新 Pi 会话；已接纳 Job 和历史精确收据保留恢复能力。
 
 ## 二、决策日志
@@ -302,3 +303,14 @@ igrep 升至 `0.1.169`，composition 73 收紧检索命中的阶段归属、预�
 - 删除 legacy 读取分支：无 deadline 的 generating watchdog、无 attempt 的编辑回执重放、attachmentAttempt 的 effect 回退读取。开发库计数为 0，另由 migration `20261126030000_backfill_legacy_chat_attempt_shapes` 把任何环境中残存的旧形状迁到新形状（generating 行的 deadline 回填为 updatedAt + 5 分钟，与旧回收时刻一致），删除不依赖单库计数；legacy 附件 id（81 行）、缺 effect.name 的图片（9 行）、旧 send 协议（598 个 Turn）仍有存量，保留。
 - 同日复盘（独立代码审查）修正：重建挂起不再拒绝修订（原 409 使选回版本与连续重新生成在重建窗口内不可用）；重试取代的请求不再使回复用量为 null；快照仅确定性错误计入有界重试，瞬时数据库错误走普通退避；选回版本写 `selected` 指标修正；分页在最新页与已加载内容无重叠时改从最新页游标继续，避免历史空洞。characterStats 展示计数改为提交后尽力递增，失败会少计（有日志），`statsCountedAt` 仍是权威事实。
 - 新增 `packages/chat/eval/companion` 质量评测（`bun run --filter @idream/chat eval:companion`）：用例走生产 `prepareCompanionTurn` → `CompanionEngine` 路径，确定性检查加 judge 标签、代码判定，结果绑定 source revision。
+
+### 2026-12-10 igrep 0.1.172 与 composition 81
+
+igrep 升至 `0.1.172`，记忆契约由 `igrep.mem/1` 变为 `igrep.mem/3`。本机 CLI 先于代码升级，导致旧 Chat 子进程环境中的 `IGREP_MEM_DECISION_JUDGE` 和 `IGREP_FAST_SPARSE_EXPANSION` 使每次 mem 调用都返回 `CONFIG_ERROR`。
+
+- 上游删除了 profile 通道（`facts.jsonl`、profile 卡片、`memory-status` 的 `pendingProfileRows` / `processedProfileRows`），状态改为 `pendingRows` / `processedRows`。宿主侧的 profile 来源支持校验（`profile-evidence.ts`）和渲染（`resident-profile.ts`）随之删除。0.1.169 下 profile 通道默认已关闭，现存投影记录 `profileEnabled: false`，因此删除后驻留内容没有实际回退。
+- 新的笔记层（`USER.md` / `NOTES.md` / `notes/PENDING.md`、Dream、笔记写者）只能经 `memory_record` 或 Dream 写入，与 Main 作为记忆权威的边界冲突，本期不接入；Dream 显式关闭。
+- Forget 成为 maintain 的零模型规则步骤：写 `FORGET.md`，并在检索视图中把请求及回复遮罩为 `[MEMORY OPERATION]`，不改动来源文件。不跑 maintain 时，wake 返回 `# Memory Status`。因此 Forget 必须接入，宿主按第 6.5 节规则处理驻留墓碑、遮罩和 Forget 命中，readiness 在 scope A 认证墓碑的作用域与遮罩。
+- composition 81 在执行清单中记录 `memoryContract`、`dream: false`、`residentMemory: "forget-only"`，并把 `IGREP_MEM_DREAM` 计入路由摘要。
+- 复盘：82 份开发投影中有 4 份（同一用户 2026-10-03 被推迟的 rebuild）在 0.1.169 和 0.1.172 上 wake 均返回维护警告，这些关系的每个普通 Turn 都失败，也就没有提交来触发修复投影。现由 attempt 副本零模型自愈（实测约 0.65 s），builder 恢复路径不再发布未维护的版本。
+- 验证：本机 0.1.172 上，`pi-companion:check` 通过；对真实 CLI 跑 readiness 生命周期探针、builder rebuild、reproject、wake 和召回均成功；14 份 0.1.169 时期的已发布投影副本无需迁移即可 reproject、wake 和召回。

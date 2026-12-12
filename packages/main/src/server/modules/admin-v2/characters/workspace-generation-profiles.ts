@@ -7,6 +7,7 @@ import { prisma } from "@/server/lib/db";
 import { resolveGenerationPricingAuthority } from "@/server/lib/generation-pricing";
 import { workflowRunsWithoutReferences } from "@idream/shared/gen-workflow";
 import { generationWorkflowDescriptor } from "@/server/modules/generation/generation-catalog";
+import { generationProfileIsExplicitSelectionOnly } from "@/server/modules/ourdream/generation-profile-selection";
 import { isDefaultProductionVideoProfile } from "@/server/modules/generation/production-video-profile";
 import { OPERATIONAL_USER_DATA_CLASS_SQL } from "@/server/modules/metric-data-scope";
 import { creativeRunCostQuote, estimateCreativeRunCost } from "../creative/run-pricing";
@@ -112,7 +113,9 @@ export async function findBootstrapGenerationProfile() {
     orderBy: [{ publishedAt: "desc" }, { version: "desc" }, { profileKey: "asc" }],
     take: 40,
   });
-  const ordered = [...profiles].sort((left, right) => {
+  // INVARIANT: bootstrap is an automatic choice, so explicit-only routes (the
+  // cheaper four-step fast preview) never become a Character's first portrait.
+  const ordered = profiles.filter((profile) => !generationProfileIsExplicitSelectionOnly(profile)).sort((left, right) => {
     const entitlementDelta = Number(Boolean(left.requiredEntitlement)) - Number(Boolean(right.requiredEntitlement));
     return entitlementDelta || left.costMultiplier - right.costMultiplier ||
       left.profileKey.localeCompare(right.profileKey);
@@ -241,6 +244,7 @@ export async function findIdentityCalibrationGenerationProfiles() {
     modes: Array<"text_to_image" | "image_to_image">;
     requiredEntitlement: string | null;
     costMultiplier: number;
+    explicitOnly: boolean;
   }> = [];
   for (const profile of profiles) {
     const workflowKey = profile.workflowKey ?? profile.pipelineModel;
@@ -271,11 +275,14 @@ export async function findIdentityCalibrationGenerationProfiles() {
       modes,
       requiredEntitlement: profile.requiredEntitlement,
       costMultiplier: profile.costMultiplier,
+      explicitOnly: generationProfileIsExplicitSelectionOnly(profile),
     });
   }
   compatible.sort((left, right) =>
     Number(!left.modes.includes("text_to_image")) -
       Number(!right.modes.includes("text_to_image")) ||
+    // Listed for deliberate choice, never the recommended route.
+    Number(left.explicitOnly) - Number(right.explicitOnly) ||
     Number(Boolean(left.requiredEntitlement)) -
       Number(Boolean(right.requiredEntitlement)) ||
     left.costMultiplier - right.costMultiplier ||

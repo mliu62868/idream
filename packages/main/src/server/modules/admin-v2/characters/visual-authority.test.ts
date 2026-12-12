@@ -66,7 +66,7 @@ describe("operational Character generation route", () => {
     expect(route).toMatchObject({
       generationProfileKey: "profile_image_default_v1",
       workflowKey: "redcraft-qw21t",
-      workflowVersion: 3,
+      workflowVersion: 4,
     });
   });
 

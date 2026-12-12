@@ -78,12 +78,13 @@ async function expectRejected(client: pg.Client, message: string) {
 }
 
 describe("RedCraft / FineView default image publication", () => {
-  it("routes text, single identity and source-only edits to six steps without losing multi-reference authority", async () => {
+  it("routes text, single identity and source-only edits to the default route without losing multi-reference authority", async () => {
     const expected = {
       profileKey: defaultKey, pipelineModel: "redcraft-qw21t", workflowKey: "redcraft-qw21t",
-      steps: 6, sampler: "er_sde", scheduler: "simple", cfgScale: 1,
+      // Current seed: the 2026-12-12 Omni publication on the same route keys.
+      steps: 8, sampler: "euler", scheduler: "simple", cfgScale: 1,
       costMultiplier: 1, requiredEntitlement: null,
-      runnerConfig: expect.objectContaining({ workflowVersion: 3, publicSelection: { surface: "generator_image_edit" } }),
+      runnerConfig: expect.objectContaining({ workflowVersion: 4, publicSelection: { surface: "generator_image_edit" } }),
     };
     const single = [{ assetId: "adult-face-a", role: "identity_anchor" as const }];
     const empty = { pinnedReferences: [], sourceImageAssetId: null, lookReferenceAssetId: null };

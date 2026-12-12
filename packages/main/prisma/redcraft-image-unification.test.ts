@@ -33,11 +33,38 @@ type Profile = Record<string, unknown> & {
   maxCount: number;
 };
 
+// The seed now publishes the 2026-12-12 Omni checkpoint on these route keys.
+// This historical cutover ran against the released RedCraft rows, so put those
+// pins back first; everything else about the seeded catalogue stays current.
+const releasedWorkflowPins: Record<string, number> = {
+  "redcraft-qw21t": 3, "qwen-image-edit-img2img": 6,
+  "qwen-image-edit-multi-reference": 8, "qwen-image-edit-multi-identity": 7,
+};
+async function restoreReleasedRedcraft(client: pg.Client) {
+  for (const row of await profiles(client)) {
+    const pin = releasedWorkflowPins[row.workflowKey];
+    if (row.status !== "active" || pin === undefined) continue;
+    const { turboLora: _merged, ...config } = row.runnerConfig;
+    const modelPath = config.diffusionModelPath.replace(/[^/]+$/, "fineview_qw21_turbo_fixed_int8.safetensors");
+    await patchProfile(client, row.id, {
+      label: String(row.label).replace("Qwen 2.1 Omni", "RedCraft / FineView"),
+      sourceModelPath: modelPath, steps: 6, sampler: "er_sde", scheduler: "simple",
+      runnerConfig: {
+        ...config, civitaiModelId: 958009, civitaiVersionId: 3407259, civitaiFileId: 3299030,
+        diffusionModelPath: modelPath,
+        diffusionModelSha256: "712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f",
+        precisionPolicy: "int8_exact_bf16_resident_mps", workflowVersion: pin,
+      },
+    });
+  }
+}
+
 async function withTransaction(run: (client: pg.Client) => Promise<void>) {
   const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
   await client.connect();
   try {
     await client.query("BEGIN");
+    await restoreReleasedRedcraft(client);
     await run(client);
   } finally {
     await client.query("ROLLBACK");

@@ -158,7 +158,7 @@ leaves the Generation queues paused for the next controlled start.
 ## Chat Runtime
 
 Chat embeds Pi `1.5.2` (`pi-ai`, `pi-durable`, and `chord`) and calls the
-provider-neutral igrep `0.1.169` CLI. Install workspace dependencies, then verify
+provider-neutral igrep `0.1.172` CLI. Install workspace dependencies, then verify
 the pinned packages, public Pi API, and CLI behavior with no model calls:
 
 ```bash
@@ -168,7 +168,7 @@ bun run test:pi-gate
 ```
 
 The CLI must be installed at the exact release (`uv tool install --python 3.14
---upgrade igrep2==0.1.169`). Setup/check also run isolated file and JSONL searches,
+--upgrade igrep2==0.1.172`). Setup/check also run isolated file and JSONL searches,
 versioned UTF-8 source paging, and empty/stale-source exit checks. They do not
 replace full readiness with the configured providers.
 
@@ -201,7 +201,19 @@ The provider's first-token timer starts after durable dispatch evidence is
 written; the attempt deadline also covers that local write.
 
 Main's committed Turns own long-term memory. Chat alone invokes official
-`mem ingest`, `maintain`, `wake`, `reproject`, and the neutral memory JSON API.
+`mem ingest`, `maintain`, `wake`, `reproject`, and the neutral memory JSON API
+(contract `igrep.mem/3`). igrep 0.1.172 removed the profile lane, so there is no
+derived user profile. Chat exposes no `memory_record` and keeps Dream off
+(`IGREP_MEM_DREAM=0`), so wake budgets the note files (`USER.md`, `NOTES.md`,
+`notes/PENDING.md`) to zero. Resident memory is only the `# Forget` block. That
+block holds tombstones that maintain derives, with rules, from the user's own
+committed requests to forget something. They enter the per-turn context, never
+the system prompt. Recall keeps igrep's `[MEMORY OPERATION]` masks when it
+re-renders original rows. A `# Memory Status` block or any other wake block
+fails closed. Source-only recovery publishes Forget with a maintain run that has
+no model routes. The child environment must not set the removed
+`IGREP_MEM_DECISION_JUDGE` or `IGREP_FAST_SPARSE_EXPANSION`: 0.1.172 refuses them
+with `CONFIG_ERROR`.
 Normal execution exposes read-only `memory_search`; normal and private attempts
 can use explicitly configured `igrep_web_search`, search their authorized snapshot,
 read its exact original text with `igrep_read_source`,

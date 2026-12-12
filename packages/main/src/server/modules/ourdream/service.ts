@@ -214,6 +214,7 @@ import {
 } from "./offer-availability";
 import {
   filterPublicTextToImageGenerationProfiles,
+  generationProfileIsExplicitSelectionOnly,
   generationProfileReferenceIncompatibilities,
   generationReferenceRouteRequirements,
   projectPublicImageEditGenerationProfiles,
@@ -2421,8 +2422,14 @@ async function generationConfig(request: Request) {
   const imageBaseCost = await generationCost("image", 1);
   const videoBaseCost = videoEnabled ? await generationCost("video", 1) : null;
 
-  const publicImageProfiles = await filterPublicTextToImageGenerationProfiles(
+  // INVARIANT: an explicit-only route (such as the cheaper fast preview) is
+  // listed for selection but never supplies the form's default limits.
+  const publicImageProfiles = (await filterPublicTextToImageGenerationProfiles(
     profiles.filter((profile) => profile.mode === "image"),
+  )).sort(
+    (left, right) =>
+      Number(generationProfileIsExplicitSelectionOnly(left)) -
+      Number(generationProfileIsExplicitSelectionOnly(right)),
   );
   const publicImageEditProfiles =
     await projectPublicImageEditGenerationProfiles(

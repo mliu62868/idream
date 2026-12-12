@@ -8,7 +8,7 @@ import unittest
 import torch
 from comfy.ldm.wan.vae2_2 import AvgDown3D
 from idream_qwen21 import IDreamQwen21TextEncode, safe_avg_down_forward
-from idream_qwen21.turbo import IDreamQwen21TurboSigmas, run_with_lora
+from idream_qwen21.turbo import IDreamQwen21TurboSigmas, adapter_weight_deltas, parse_peft_adapter, run_with_lora, validate_adapter_targets
 
 
 class RegistrationTests(unittest.TestCase):
@@ -66,6 +66,59 @@ class TurboTests(unittest.TestCase):
         # not the ordinary linear scheduler or its terminal-0.02 stretch.
         torch.testing.assert_close(sigmas, expected, atol=1e-7, rtol=1e-6)
         with self.assertRaises(ValueError): IDreamQwen21TurboSigmas().get_sigmas(latent, 4)
+
+    def test_peft_adapter_pairs_scale_and_reject_unknown_tensors(self):
+        a, b = torch.ones(2, 4), torch.ones(3, 2)
+        lora = parse_peft_adapter({"transformer.x.to_q.lora_A.weight": a, "transformer.x.to_q.lora_B.weight": b}, 0.5)
+        self.assertEqual(list(lora), ["x.to_q"])
+        torch.testing.assert_close(lora["x.to_q"][1], b * 0.5)
+        for bad in (
+            {"transformer.x.lora_A.weight": a},
+            {"transformer.x.lora_A.weight": a, "transformer.x.lora_B.weight": b, "transformer.x.alpha": torch.tensor(1.)},
+            {"transformer.x.lora_A.weight": a, "transformer.x.lora_B.weight": torch.ones(3, 5)},
+        ):
+            with self.subTest(keys=sorted(bad)), self.assertRaises(ValueError):
+                parse_peft_adapter(bad, 1.0)
+
+    def test_adapter_targets_must_match_module_shapes_and_complete_fused_mlp(self):
+        class MLP(torch.nn.Module):
+            fused = True
+            def __init__(self):
+                super().__init__()
+                self.gate_up = torch.nn.Linear(4, 6, bias=False)
+                self.out = torch.nn.Linear(3, 4, bias=False)
+        model = torch.nn.ModuleDict({"q": torch.nn.Linear(4, 3, bias=False), "mlp": MLP()})
+        pair = lambda i, o: [torch.ones(1, i), torch.ones(o, 1)]
+        validate_adapter_targets({"q": pair(4, 3), "mlp.gate_layer": pair(4, 3), "mlp.proj": pair(4, 3), "mlp.out": pair(3, 4)}, model)
+        for bad in ({"q": pair(4, 5)}, {"mlp.gate_layer": pair(4, 3)}, {"missing": pair(4, 3)}):
+            with self.subTest(names=sorted(bad)), self.assertRaises((ValueError, AttributeError)):
+                validate_adapter_targets(bad, model)
+
+    def test_merged_deltas_match_unmerged_hooks_including_fused_mlp(self):
+        class MLP(torch.nn.Module):
+            fused = True
+            def __init__(self):
+                super().__init__()
+                self.gate_up = torch.nn.Linear(4, 6, bias=False)
+                self.out = torch.nn.Linear(3, 4, bias=False)
+            def forward(self, x):
+                gate, up = self.gate_up(x).chunk(2, -1)
+                return torch.nn.functional.linear(torch.nn.functional.silu(gate) * up, self.out.weight)
+        torch.manual_seed(3)
+        model = torch.nn.ModuleDict({"q": torch.nn.Linear(4, 4, bias=False), "mlp": MLP()})
+        pair = lambda i, o: [torch.randn(2, i), torch.randn(o, 2)]
+        lora = {"q": pair(4, 4), "mlp.gate_layer": pair(4, 3), "mlp.proj": pair(4, 3), "mlp.out": pair(3, 4)}
+        class Executor:
+            class_obj = model
+            def __call__(self, x): return model["mlp"](model["q"](x))
+        x = torch.randn(5, 4)
+        hooked = run_with_lora(lora, Executor(), x)
+        deltas = adapter_weight_deltas(lora, model)
+        self.assertEqual(sorted(deltas), ["mlp.gate_up", "mlp.out", "q"])
+        with torch.no_grad():
+            for name, delta in deltas.items():
+                model.get_submodule(name).weight += delta(torch.device("cpu"))
+        torch.testing.assert_close(Executor()(x), hooked, rtol=1e-5, atol=1e-5)
 
     def test_adapter_hooks_clean_up_even_when_registration_fails(self):
         model = torch.nn.Sequential(torch.nn.Linear(2, 2, bias=False))

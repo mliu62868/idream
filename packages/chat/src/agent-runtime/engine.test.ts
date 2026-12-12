@@ -20,8 +20,6 @@ import {
   type CompanionRuntimePort,
 } from "./engine";
 import { AttemptWorkspaceStore } from "./workspace";
-import { profileLineKey } from "./resident-profile";
-import { PROFILE_EVIDENCE_FILE } from "./profile-evidence";
 import { OpenAiCompatibleAdapter, ProviderError, type OpenAiCompatibleAdapterOptions, type TokenUsage } from "./openai-adapter";
 import { compilePreparedTurn } from "../prepared-turn";
 import { describeRequestedReplyConstraints } from "../reply-cues";
@@ -259,7 +257,7 @@ const recallHit = { citation: "memory/dialogues/deepseek-harness-rooftop.jsonl#L
 // so wake/recall parsing and note rendering stay under test here.
 const memoryPorts: Partial<CompanionEngineOptions> = {
   runIgrep: async ({ args, stdin }) => {
-    if (args.includes("wake")) return { schema: "igrep.mem/1", provider: "igrep", action: "wake", workspaceRoot: args[args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] };
+    if (args.includes("wake")) return { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: args[args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] };
     if (args.includes("reproject")) {
       const workspace = args[args.indexOf("--workspace") + 1]!;
       const at = "2026-09-30T23:55:00.000Z";
@@ -269,9 +267,9 @@ const memoryPorts: Partial<CompanionEngineOptions> = {
         role: "user", content: recallHit.snippet, source_at: { instant_utc: at },
       }) + "\n");
       await writeFile(join(workspace, ".igrep/mem/memory/dialogues/deepseek-harness-rooftop.jsonl"), JSON.stringify([at, recallHit.snippet]) + "\n");
-      return { schema: "igrep.mem/1", provider: "igrep", action: "reproject", migrated: false };
+      return { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
     }
-    return { schema: "igrep.mem/1", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(stdin!).workspace, warnings: [], results: [recallHit] };
+    return { schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(stdin!).workspace, warnings: [], results: [recallHit] };
   },
 };
 
@@ -1256,8 +1254,8 @@ describe("Chat embedded companion runtime", () => {
       runIgrep: async (options) => {
         operations.push(options.args[1]!);
         return options.args[1] === "reproject"
-          ? { schema: "igrep.mem/1", provider: "igrep", action: "reproject", migrated: false }
-          : options.args[1] === "wake" ? { schema: "igrep.mem/1", provider: "igrep", action: "wake", workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] } : { schema: "igrep.mem/1", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [], results: [] };
+          ? { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false }
+          : options.args[1] === "wake" ? { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] } : { schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [], results: [] };
       },
     });
     const connection = port();
@@ -1273,8 +1271,8 @@ describe("Chat embedded companion runtime", () => {
       runIgrep: async (options) => {
         operations.push(options.args[1]!);
         return options.args[1] === "reproject"
-          ? { schema: "igrep.mem/1", provider: "igrep", action: "reproject", migrated: false }
-          : options.args[1] === "wake" ? { schema: "igrep.mem/1", provider: "igrep", action: "wake", workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] } : { schema: "igrep.mem/1", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [], results: [] };
+          ? { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false }
+          : options.args[1] === "wake" ? { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] } : { schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [], results: [] };
       },
     });
     const value = normalInvocation();
@@ -1282,6 +1280,62 @@ describe("Chat embedded companion runtime", () => {
     try {
       await runtime.run(value, port().runtimePort);
       expect(operations).toEqual(cues ? ["reproject", "wake"] : ["reproject", "wake", "memory-search"]);
+    } finally { await runtime.shutdown(); }
+  });
+
+  it("heals unfinished maintenance on the attempt copy, re-reads memory and does not cache the healed wake", async () => {
+    const operations: string[] = [];
+    const store = new AttemptWorkspaceStore({ canonicalRoot: join(await mkdtemp(join(tmpdir(), "chat-wake-heal-")), "canonical") });
+    temporary.push(dirname(store["options"].canonicalRoot));
+    const healedCopies = new Set<string>();
+    const runtime = await engine(new MemoryReplyAdapter("Ready."), undefined, {
+      workspaces: store,
+      runIgrep: async (options) => {
+        const workspace = options.args.includes("--workspace") ? options.args[options.args.indexOf("--workspace") + 1]! : JSON.parse(options.stdin!).workspace;
+        operations.push(options.args[1]!);
+        if (options.args[1] === "reproject") return { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
+        if (options.args[1] === "maintain") {
+          // The heal must not reach any model route.
+          expect(options.env.IGREP_LLM_URL).toBe("");
+          healedCopies.add(workspace);
+          return { schema: "igrep.mem/3", provider: "igrep", action: "maintain", outcome: "success", pendingRows: 0 };
+        }
+        const pending = healedCopies.has(workspace) ? [] : ["the Forget list is being rebuilt by memory maintenance"];
+        if (options.args[1] === "wake") return { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: workspace, markdownContext: "", warnings: pending };
+        return { schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: workspace, warnings: pending, results: [] };
+      },
+    });
+    try {
+      for (const attempt of ["1", "2"]) {
+        const connection = port();
+        operations.length = 0;
+        await runtime.run({ ...normalInvocation(), invocationId: `invocation-${attempt}`, attemptId: `attempt-${attempt}` }, connection.runtimePort);
+        expect(connection.events.filter(event => event.type === "failed")).toEqual([]);
+        expect(connection.candidates).toHaveLength(1);
+        // Each attempt heals its own copy: the healed wake is never cached.
+        expect(operations).toEqual(["reproject", "wake", "memory-search", "maintain", "wake", "memory-search"]);
+        expect(connection.events).toContainEqual(expect.objectContaining({ type: "runtime_observation", operation: "memory_heal", outcome: "success" }));
+        expect(connection.events).toContainEqual(expect.objectContaining({ type: "igrep_observation", operation: "memory", outcome: "empty" }));
+      }
+      expect(runtime["wakeCache"].size).toBe(0);
+    } finally { await runtime.shutdown(); }
+  });
+
+  it("still fails the Turn when healing cannot finish maintenance", async () => {
+    const runtime = await engine(new MemoryReplyAdapter("Ready."), undefined, {
+      runIgrep: async (options) => {
+        if (options.args[1] === "reproject") return { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
+        if (options.args[1] === "maintain") return { schema: "igrep.mem/3", provider: "igrep", action: "maintain", outcome: "deferred", pendingRows: 1 };
+        if (options.args[1] === "wake") return { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "", warnings: ["pending"] };
+        return { schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [], results: [] };
+      },
+    });
+    try {
+      const connection = port();
+      await runtime.run(normalInvocation(), connection.runtimePort);
+      expect(connection.candidates).toHaveLength(0);
+      expect(connection.events).toContainEqual(expect.objectContaining({ type: "runtime_observation", operation: "memory_heal", outcome: "failure" }));
+      expect(connection.events.at(-1)).toMatchObject({ type: "failed" });
     } finally { await runtime.shutdown(); }
   });
 
@@ -1295,8 +1349,8 @@ describe("Chat embedded companion runtime", () => {
       runIgrep: async (options) => {
         operations.push(options.args[1]!);
         return options.args[1] === "reproject"
-          ? { schema: "igrep.mem/1", provider: "igrep", action: "reproject", migrated: false }
-          : options.args[1] === "wake" ? { schema: "igrep.mem/1", provider: "igrep", action: "wake", workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] } : { schema: "igrep.mem/1", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [], results: [] };
+          ? { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false }
+          : options.args[1] === "wake" ? { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] } : { schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [], results: [] };
       },
     });
     const run = async (attempt: string) => {
@@ -1403,7 +1457,7 @@ describe("Chat embedded companion runtime", () => {
     expect(connection.events.at(-1)).toMatchObject({ type: "failed" });
   });
 
-  it.each(["current", "profile-empty", "profile-hit", "replay-hit", "unseen-hit", "unknown"] as const)(
+  it.each(["current", "resident-empty", "resident-hit", "replay-hit", "unseen-hit", "unknown"] as const)(
     "keeps retrieval evidence independent of memory question wording (%s)", async source => {
       const fact = recallHit.snippet;
       const contexts: unknown[][] = [];
@@ -1417,16 +1471,15 @@ describe("Chat embedded companion runtime", () => {
         });
         const adapter = new MemoryReplyAdapter("Fixture terminal.");
         const runtime = await engine(adapter, undefined, { runIgrep: async options => {
-          if (options.args.includes("wake") && source.startsWith("profile")) {
+          const tombstone = `# Forget\n\n- ${fact}`;
+          if (options.args.includes("wake") && source.startsWith("resident")) {
             const workspace = options.args[options.args.indexOf("--workspace") + 1]!;
-            await writeFile(join(workspace, ".igrep", PROFILE_EVIDENCE_FILE), JSON.stringify({ schema: 1,
-              lines: { [profileLineKey(fact)]: { evidence: "fixture", supported: true } },
-            }));
-            return { schema: "igrep.mem/1", provider: "igrep", action: "wake", workspaceRoot: workspace, markdownContext: `- ${fact}`, warnings: [] };
+            await writeFile(join(workspace, ".igrep/mem/FORGET.md"), `${tombstone}\n`);
+            return { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: workspace, markdownContext: tombstone, warnings: [] };
           }
           if (options.args.includes("memory-search")) return {
-            schema: "igrep.mem/1", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [],
-            results: source === "profile-hit" ? [{ citation: "profile:fixture", snippet: fact, sourceClass: "profile" }]
+            schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(options.stdin!).workspace, warnings: [],
+            results: source === "resident-hit" ? [{ citation: "FORGET.md#L1-L3", snippet: tombstone, sourceClass: "forget" }]
               : source === "replay-hit" || source === "unseen-hit" ? [recallHit] : [],
           };
           return memoryPorts.runIgrep!(options);
@@ -1453,12 +1506,12 @@ describe("Chat embedded companion runtime", () => {
         contexts.push(messages.slice(0, -1));
       }
       // Changing only the question's memory wording cannot change known facts
-      // or turn duplicate/profile-only hits into a claim of global amnesia.
+      // or turn duplicate/resident-only hits into a claim of global amnesia.
       expect(contexts[0]).toEqual(contexts[1]);
     },
   );
 
-  it.each(["normal", "private"] as const)("keeps supported historical profile instructions below current user authority (%s)", async mode => {
+  it.each(["normal", "private"] as const)("keeps resident Forget tombstones below current user authority (%s)", async mode => {
     const value = mode === "normal" ? normalInvocation() : invocation();
     const facts = ["The notebook is in the green cupboard.", "Historical: User asked: Reply in one brief English sentence about the notebook."];
     const adapter = new MemoryReplyAdapter("Current reply.");
@@ -1466,11 +1519,8 @@ describe("Chat embedded companion runtime", () => {
       runIgrep: async options => {
         if (options.args.includes("wake")) {
           const workspace = options.args[options.args.indexOf("--workspace") + 1]!;
-          await writeFile(join(workspace, ".igrep", PROFILE_EVIDENCE_FILE), JSON.stringify({ schema: 1,
-            lines: Object.fromEntries(facts.map(fact => [profileLineKey(fact), { evidence: "fixture", supported: true }])),
-          }));
-          return { schema: "igrep.mem/1", provider: "igrep", action: "wake", workspaceRoot: workspace,
-            markdownContext: facts.map(fact => `- ${fact}`).join("\n"), warnings: [] };
+          return { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: workspace,
+            markdownContext: ["# Forget", "", ...facts.map(fact => `- ${fact}`)].join("\n"), warnings: [] };
         }
         return memoryPorts.runIgrep!(options);
       },
@@ -1688,10 +1738,10 @@ describe("Chat embedded companion runtime", () => {
           await writeFile(join(workspace, ".igrep/mem/memory/dialogues", name), JSON.stringify([
             "2026-10-01T00:05:00.000Z", original.replace("tomorrow", "tomorrow（2026-10-02）"),
           ]) + "\n");
-          return { schema: "igrep.mem/1", provider: "igrep", action: "reproject", migrated: false };
+          return { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
         }
-        if(options.args.includes("wake")) return {schema:"igrep.mem/1",provider:"igrep",action:"wake",workspaceRoot:options.args[options.args.indexOf("--workspace")+1],markdownContext:"",warnings:[]};
-        return {schema:"igrep.mem/1",provider:"igrep",action:"memory-search",workspaceRoot:JSON.parse(options.stdin!).workspace,results:++searches===1?[]:[{
+        if(options.args.includes("wake")) return {schema:"igrep.mem/3",provider:"igrep",action:"wake",workspaceRoot:options.args[options.args.indexOf("--workspace")+1],markdownContext:"",warnings:[]};
+        return {schema:"igrep.mem/3",provider:"igrep",action:"memory-search",workspaceRoot:JSON.parse(options.stdin!).workspace,results:++searches===1?[]:[{
           citation:`memory/dialogues/deepseek-harness-${invalid?"foreign":"dated"}.jsonl#L1`,snippet:original.replace("tomorrow","tomorrow（2026-10-02）"),sourceClass:"dialogue",score:1,
         }],warnings:[]};
       },
@@ -1719,9 +1769,9 @@ describe("Chat embedded companion runtime", () => {
       const adapter = new MemoryReplyAdapter("Must not commit.", true);
       const runtime = await engine(adapter, undefined, {
         runIgrep: async ({ args, stdin }) => args.includes("reproject")
-          ? { schema: "igrep.mem/1", provider: "igrep", action: "reproject", migrated: false }
-          : args.includes("wake") ? { schema: "igrep.mem/1", provider: "igrep", action: "wake", workspaceRoot: args[args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] }
-            : { schema: "igrep.mem/1", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(stdin!).workspace, results: [], warnings: ["PRIVATE_MEMORY_WARNING"] },
+          ? { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false }
+          : args.includes("wake") ? { schema: "igrep.mem/3", provider: "igrep", action: "wake", workspaceRoot: args[args.indexOf("--workspace") + 1], markdownContext: "", warnings: [] }
+            : { schema: "igrep.mem/3", provider: "igrep", action: "memory-search", workspaceRoot: JSON.parse(stdin!).workspace, results: [], warnings: ["PRIVATE_MEMORY_WARNING"] },
       });
       const connection = port();
       await runtime.run(normalInvocation(), connection.runtimePort);

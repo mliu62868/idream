@@ -39,7 +39,9 @@ const config = {
   },
   video: {
     enabled: false, availability: { state: "unavailable", reason: "feature_disabled" },
-    models: [], requiredEntitlement: "video_generation",
+    // Generation is off, but the viewer already has videos, so the Videos
+    // Gallery tab stays available for them.
+    models: [], requiredEntitlement: "video_generation", hasSavedMedia: true,
   },
 };
 

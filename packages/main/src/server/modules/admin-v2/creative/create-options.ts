@@ -3,6 +3,7 @@ import { creativeRunCreateOptionsSchema } from "@idream/shared/admin";
 import type { AdminActor } from "@/server/modules/admin-v2/shared/authority";
 import { workflowRunsWithoutReferences } from "@idream/shared/gen-workflow";
 import { generationWorkflowDescriptor } from "@/server/modules/generation/generation-catalog";
+import { generationProfileIsExplicitSelectionOnly } from "@/server/modules/ourdream/generation-profile-selection";
 import { jsonRecord, nonEmptyStrings } from "./json";
 
 // SPEC: 建 Creative Run 之前，运营能选哪些用途与哪条文生图路线。
@@ -75,6 +76,7 @@ export async function getCreativeRunCreateOptions(input: {
     workflowVersion: number;
     allowedOrientations: string[];
     requiredEntitlement: string | null;
+    explicitOnly: boolean;
   }> = [];
   for (const profile of profiles) {
     const workflowKey = profile.workflowKey ?? profile.pipelineModel;
@@ -96,9 +98,12 @@ export async function getCreativeRunCreateOptions(input: {
       workflowVersion: workflow.version,
       allowedOrientations: allowedOrientations.length > 0 ? allowedOrientations : ["1:1"],
       requiredEntitlement: profile.requiredEntitlement,
+      explicitOnly: generationProfileIsExplicitSelectionOnly(profile),
     });
   }
   compatible.sort((left, right) =>
+    // Explicit-only routes (such as the fast preview) stay selectable but are never recommended.
+    Number(left.explicitOnly) - Number(right.explicitOnly) ||
     Number(Boolean(left.requiredEntitlement)) - Number(Boolean(right.requiredEntitlement)) ||
     left.profileKey.localeCompare(right.profileKey) ||
     right.profileVersion - left.profileVersion

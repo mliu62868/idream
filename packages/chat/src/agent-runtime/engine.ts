@@ -16,11 +16,10 @@ import { companionCommitAckSchema, companionEventSchema, companionToolCallSchema
   type CompanionTerminalCandidate, type CompanionToolCall, type CompanionToolResult, type PreparedTurnProfile, type PreparedTurnMessage } from "./contracts";
 import { evaluateTerminalCandidate, type TerminalValidationCode } from "./terminal-candidate";
 import { companionIgrepConfig, createCompanionCompositionPlan } from "./composition";
-import { renderResidentProfile } from "./resident-profile";
+import { renderResidentMemory } from "./resident-memory";
 import { selectRecallNotes } from "./recall-notes";
-import { readSupportedProfileLines } from "./profile-evidence";
 import type { AttemptWorkspace, AttemptWorkspaceStore, WorkspacePurgeRequest } from "./workspace";
-import { observeIgrepWake, igrepFailureCategory, recallIgrepMemory, reprojectIgrepMemory, createIgrepTools,
+import { observeIgrepWake, igrepFailureCategory, recallIgrepMemory, reprojectIgrepMemory, createIgrepTools, healIgrepMemory, IgrepWakeMaintenanceError,
   type IgrepCommand, type RunJsonCommand } from "./igrep";
 import type { CompanionWorkspaceRebuildPromotion, CompanionWorkspaceRebuildSource } from "./rebuild-source";
 import { WakeProfileCache } from "./wake-cache";
@@ -512,7 +511,7 @@ interface PreparedAttempt {
 /** Output of the memory preflight: background context for the model. */
 interface MemoryContext {
   recallContext?: string;
-  profileContext: string;
+  residentContext: string;
 }
 
 interface ConversationStage {
@@ -678,7 +677,7 @@ class CompanionAttempt {
     // INTENT: reproject stays per attempt. igrep binds each dialogue view to
     // the physical stamp (inode/ctime) of its file, so every copy or clone is
     // unbound until reprojected; a clone of an already reprojected tree is
-    // unbound again (verified 2026-11-26 against igrep 0.1.169). Sharing one
+    // unbound again (verified 2026-11-26 against 0.1.169, again 2026-12-10 on 0.1.172). Sharing one
     // reprojected tree would require attempts to run inside it, but each
     // attempt writes its own knowledge/ next to .igrep and igrep rejects
     // symlinked sources. Clone-on-copy keeps the per-attempt cost low.
@@ -692,16 +691,16 @@ class CompanionAttempt {
     return { workspacePath: workspace.path, knowledgePath, knowledgeSource, current, recovered, bufferText };
   }
 
-  /** Resident profile (wake) and advisory pre-recall for normal memory. */
+  /** Resident Forget block (wake) and advisory pre-recall for normal memory. */
   private async memoryPreflight(prepared: PreparedAttempt): Promise<MemoryContext> {
-    if (this.mode !== "normal") return { profileContext: "" };
+    if (this.mode !== "normal") return { residentContext: "" };
     const { invocation, state, event } = this;
     const { options, cues } = this.deps;
     const workspacePath = prepared.workspacePath;
     const signal = this.signal;
     const recallQuery = prepared.current.content.trim();
-    // The resident profile depends only on the immutable version this attempt
-    // copied; a validated profile for that exact version skips the subprocess.
+    // Resident memory depends only on the immutable version this attempt
+    // copied; a validated wake for that exact version skips the subprocess.
     const memoryVersion = state.workspace?.memoryVersion;
     const cacheScope = { userId: invocation.userId, characterId: invocation.characterId };
     const cached = memoryVersion ? this.deps.wakeCache.lookup(memoryVersion, cacheScope) : undefined;
@@ -709,11 +708,11 @@ class CompanionAttempt {
     // Skip spawning a CLI memory-search subprocess when the canonical
     // relationship workspace has no committed dialogue files yet.
     const hasSearchableMemory = Boolean(options.runIgrep) || state.workspace?.hasCommittedDialogues !== false;
-    // Wake (resident profile) and pre-recall (episodic notes for this
+    // Wake (resident memory) and pre-recall (episodic notes for this
     // message) are independent igrep processes; run them side by side so
     // the turn pays for the slower one, not the sum.
-    const [wake, recall] = await Promise.all([
-      timed(async () => cachedWake ?? observeIgrepWake(
+    const read = (useCache: boolean) => Promise.all([
+      timed(async () => (useCache ? cachedWake : undefined) ?? observeIgrepWake(
         options.igrep,
         workspacePath,
         signal,
@@ -732,12 +731,26 @@ class CompanionAttempt {
           ))
         : Promise.resolve(null),
     ]);
+    let [wake, recall] = await read(true);
+    // A canonical version published with unfinished maintenance warns on
+    // every attempt. Heal this attempt's own copy and read both again; the
+    // healed result is not cached, so each attempt heals its own copy until a
+    // committed Turn's projection repairs the canonical version.
+    let healed = false;
+    if (!wake.ok && wake.error instanceof IgrepWakeMaintenanceError) {
+      const heal = await timed(() => healIgrepMemory(options.igrep, workspacePath, signal, options.runIgrep));
+      void event({ type: "runtime_observation", operation: "memory_heal", outcome: heal.ok ? "success" : "failure", durationMs: heal.durationMs });
+      if (heal.ok) {
+        healed = true;
+        [wake, recall] = await read(false);
+      }
+    }
     if (!wake.ok) {
       state.igrepFailure = "wake";
       event({ type: "igrep_observation", operation: "wake", outcome: "failure", durationMs: wake.durationMs });
       throw wake.error;
     }
-    if (!cachedWake && memoryVersion && cached) this.deps.wakeCache.store(cached.token, memoryVersion, cacheScope, wake.value);
+    if (!cachedWake && !healed && memoryVersion && cached) this.deps.wakeCache.store(cached.token, memoryVersion, cacheScope, wake.value);
     event({
       type: "igrep_observation",
       operation: "wake",
@@ -746,8 +759,6 @@ class CompanionAttempt {
       durationMs: wake.durationMs,
       ...(cachedWake ? { cache: "hit" as const } : {}),
     });
-    const residentProfile = wake.value.profile;
-    const supportedProfileLines = await readSupportedProfileLines(join(workspacePath, ".igrep"));
     let recallContext: string | undefined;
     if (recall?.ok) {
       const evidenceMatches = auditRecallEvidenceMatches(recall.value.results);
@@ -774,7 +785,7 @@ class CompanionAttempt {
       // memory-enabled reply could never silently be memory-blind; in
       // practice the two failures in 14 days were both the 30 s timeout
       // under model-server load, and the user got "Reply unavailable"
-      // instead of an answer. The resident profile from wake still
+      // instead of an answer. The resident memory from wake still
       // reaches the model, and the next Turn recalls again.
       event({ type: "igrep_observation", operation: "memory", outcome: "failure", durationMs: recall.durationMs });
       process.stderr.write(`${JSON.stringify({
@@ -783,7 +794,7 @@ class CompanionAttempt {
         memoryFailure: igrepFailureCategory(recall.error),
       })}\n`);
     }
-    return { recallContext, profileContext: renderResidentProfile(residentProfile, supportedProfileLines) };
+    return { recallContext, residentContext: renderResidentMemory(wake.value.resident) };
   }
 
   private assertContinuation = (): void => {
@@ -850,9 +861,9 @@ class CompanionAttempt {
         seed.push({ id: `reply-form:${invocation.attemptId}`, sourceKind: "plugin", role: "user", content: constraints });
       }
     }
-    // Verified memories remain context even if they quote instructions.
-    const profileContext = native.memory.profileContext;
-    if (profileContext) seed.push({ id: `resident-profile:${invocation.attemptId}`, sourceKind: "plugin", role: "user", content: profileContext });
+    // Resident memory remains context even if it quotes instructions.
+    const residentContext = native.memory.residentContext;
+    if (residentContext) seed.push({ id: `resident-memory:${invocation.attemptId}`, sourceKind: "plugin", role: "user", content: residentContext });
     const systemPrompt = [
       ...staged.preparedTurn.messages.filter(message => message.role === "system").map(message => message.content),
       COMPANION_SEARCH_GUIDANCE, COMPANION_SESSION_GUIDANCE,
@@ -1125,7 +1136,7 @@ export class CompanionEngine {
   private readonly priorityGate: InferencePriorityGate;
   /** Resolvers waiting for an active or queued invocation to leave. */
   private readonly departureWaiters = new Set<() => void>();
-  /** Validated resident profiles keyed by immutable memory version. */
+  /** Validated resident wake results keyed by immutable memory version. */
   private readonly wakeCache = new WakeProfileCache(256);
   private maintenanceTail = Promise.resolve();
   private closing = false;

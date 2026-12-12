@@ -64,7 +64,8 @@ it.each([
   "qwen-image-edit-img2img",
   "qwen-image-edit-multi-identity",
   "qwen-image-edit-multi-reference",
-])("attests the shared FineView assets for %s even when no other image workflow is installed", async (workflowKey) => {
+  "omni-qw21-turbo4",
+])("attests the shared Omni assets for %s even when no other image workflow is installed", async (workflowKey) => {
   const directory = await mkdtemp(path.join(tmpdir(), "idream-qwen-preflight-"));
   const workflowDirectory = path.join(directory, "workflows");
   const modelRoot = path.join(directory, "models");
@@ -115,9 +116,12 @@ it.each([
     );
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("qwen3vl_8b_int8_convrot.safetensors SHA-256");
-    expect(result.stdout).toContain("fineview_qw21_turbo_fixed_int8.safetensors cannot be read");
+    expect(result.stdout).toContain("chatrlabs_omni_qw21_step90000_int8_convrot.safetensors cannot be read");
+    expect(result.stdout).toContain("chatrlabs-omni-turbo-8step-fp32.safetensors cannot be read");
+    expect(result.stdout).toContain("chatrlabs-omni-turbo-4step-fp32.safetensors cannot be read");
+    expect(result.stdout).not.toContain("fineview_qw21_turbo_fixed_int8");
     expect(result.stdout).toContain("texture_fix_vae_for_qwen_image_2.1_bf16.safetensors cannot be read");
-    expect(result.stdout).toContain("3 pinned model bytes checked");
+    expect(result.stdout).toContain("5 pinned model bytes checked");
     expect(result.stdout).not.toContain("redqw21");
     expect(result.stdout).not.toContain("Qwen-Image-2.1-viggle");
     expect(result.stdout).not.toContain("vae/qwen_image_2.1_vae_bf16.safetensors");

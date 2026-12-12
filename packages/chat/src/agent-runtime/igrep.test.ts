@@ -8,6 +8,8 @@ import {
   createIgrepTools,
   igrepFailureCategory,
   observeIgrepWake,
+  healIgrepMemory,
+  IgrepWakeMaintenanceError,
   recallIgrepMemory,
   probeIgrepLifecycle,
   runJsonCommand,
@@ -15,16 +17,24 @@ import {
 } from "./igrep";
 import { AttemptWorkspaceStore, relationshipWorkspacePath } from "./workspace";
 import { BoundedCommandError } from "./bounded-command";
-import { PROFILE_EVIDENCE_FILE } from "./profile-evidence";
-import { profileLineKey } from "./resident-profile";
 
 const temporary: string[] = [];
 const cli = (command = "igrep") => ({command, env: {PATH:process.env.PATH}});
 const memoryEnvelope = (options: JsonCommandOptions) => ({
-  schema: "igrep.mem/1", provider: "igrep", action: options.args[1], outcome: "success", pendingRows: 0, ok: true, warnings: [],
+  schema: "igrep.mem/3", provider: "igrep", action: options.args[1], outcome: "success", pendingRows: 0, ok: true, warnings: [],
   ...(options.args[1] === "wake" ? { workspaceRoot: options.args[options.args.indexOf("--workspace") + 1], markdownContext: "" } : {}),
 });
-const searchEnvelope = (workspace: string, payload: Record<string, unknown>) => ({schema:"igrep.mem/1", provider:"igrep", workspaceRoot:workspace, warnings:[], ...payload});
+/** Wake as 0.1.172 renders a forget request found in a readiness transcript. */
+async function fixtureWake(options: JsonCommandOptions) {
+  const workspace = options.args[options.args.indexOf("--workspace") + 1]!;
+  const transcript = await readFile(join(workspace, "readiness.jsonl"), "utf8").catch(() => "");
+  const target = /Please forget that (my code word is [^".]+)\./u.exec(transcript)?.[1];
+  return { ...memoryEnvelope(options), workspaceRoot: workspace,
+    markdownContext: target ? `# Forget\n\n- Do not use or mention: ${target} (user asked to forget this)` : "" };
+}
+/** Source-only recovery maintains with every model route removed. */
+const recoveryMaintain = (options: JsonCommandOptions) => options.args[1] === "maintain" && options.env.IGREP_LLM_URL === "";
+const searchEnvelope = (workspace: string, payload: Record<string, unknown>) => ({schema:"igrep.mem/3", provider:"igrep", workspaceRoot:workspace, warnings:[], ...payload});
 
 // A fence is a Chat-wide durable fact under CHAT_FS_ROOT. Give every test its
 // own root so one test's fenced user cannot reject another test's invocation.
@@ -61,7 +71,7 @@ async function fixtureIngest(options: JsonCommandOptions) {
     content: row.content,
     source_at: { instant_utc: row.source_at },
   })).join("\n") + "\n");
-  return { schema:"igrep.mem/1", provider:"igrep", action:"ingest", events: rows.length, dialoguePath, sessionPath };
+  return { schema:"igrep.mem/3", provider:"igrep", action:"ingest", events: rows.length, dialoguePath, sessionPath };
 }
 
 async function recallFixture(messages: { role: string; content: string; source_at: string }[]) {
@@ -108,7 +118,8 @@ describe("igrep subprocess bounds", () => {
 });
 
 describe("official igrep wake observation", () => {
-  it("reports the actual command result and keeps the profile bytes in-process", async () => {
+  const forget = "# Forget\n\n- Do not use or mention: PRIVATE_SENTINEL (user asked to forget this)";
+  it("reports the actual command result and keeps the Forget bytes in-process", async () => {
     const calls: JsonCommandOptions[] = [];
     const observed = await observeIgrepWake(
       cli("/opt/igrep"),
@@ -116,27 +127,73 @@ describe("official igrep wake observation", () => {
       undefined,
       async (options) => {
         calls.push(options);
-        return { schema:"igrep.mem/1",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext: "PRIVATE_SENTINEL" };
+        return { schema:"igrep.mem/3",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext: forget };
       },
     );
-    expect(observed).toEqual({ outcome: "hit", resultCount: 1, profile: "PRIVATE_SENTINEL" });
+    expect(observed).toEqual({ outcome: "hit", resultCount: 1, resident: forget });
     expect(calls).toEqual([expect.objectContaining({
       command: "/opt/igrep",
       args: [
         "mem", "wake", "--workspace", temporary[0]!,
-        "--max-context-chars", "12000", "--max-memory-chars", "0", "--format", "provider-json",
+        "--max-context-chars", "12000", "--max-memory-chars", "0", "--max-user-chars", "0", "--max-pending-chars", "0",
+        "--format", "provider-json",
       ],
       timeoutMs: 10_000,
     })]);
   });
 
-  it("reports an empty wake as no profile", async () => {
+  it("reports an empty wake as no resident memory", async () => {
     await expect(observeIgrepWake(
       cli("/opt/igrep"),
       temporary[0]!,
       undefined,
-      async () => ({ schema:"igrep.mem/1",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext: "  \n" }),
-    )).resolves.toEqual({ outcome: "empty", resultCount: 0, profile: "" });
+      async () => ({ schema:"igrep.mem/3",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext: "  \n" }),
+    )).resolves.toEqual({ outcome: "empty", resultCount: 0, resident: "" });
+  });
+
+  it.each([
+    "# User\n\n- PRIVATE_USER_NOTE",
+    "# Agent Notes\n\n- PRIVATE_NOTE",
+    "# Recent Notes\n\n- PRIVATE_PENDING",
+    "# Memory Status\n\n- a forget request awaits maintenance",
+    `${forget}\n\n# Memory Status\n\n- operational status`,
+    "PRIVATE_UNFRAMED_TEXT",
+  ])("fails closed on note, status or unframed wake blocks (%j)", async markdownContext => {
+    await expect(observeIgrepWake(cli(), temporary[0]!, undefined, async () => ({
+      schema:"igrep.mem/3",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext,
+    }))).rejects.toThrow("unverifiable evidence");
+  });
+
+  it.each([
+    { warnings: ["the Forget list is being rebuilt by memory maintenance and may lag the newest forget requests"], markdownContext: "" },
+    { warnings: ["a forget request awaits maintenance"], markdownContext: "# Memory Status\n\n- a forget request awaits maintenance" },
+    { warnings: [], markdownContext: "# Memory Status\n\n- PRIVATE_STATUS" },
+  ])("classifies unfinished maintenance as healable without retaining its text (%j)", async overrides => {
+    const thrown = await observeIgrepWake(cli(), temporary[0]!, undefined, async () => ({
+      schema:"igrep.mem/3",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,...overrides,
+    })).catch(error => error);
+    expect(thrown).toBeInstanceOf(IgrepWakeMaintenanceError);
+    expect(JSON.stringify(thrown) + String(thrown)).not.toMatch(/PRIVATE_|Forget list/u);
+  });
+
+  it("does not offer healing for note blocks or a foreign workspace", async () => {
+    for (const overrides of [{ markdownContext: "# User\n\n- PRIVATE" }, { workspaceRoot: "/elsewhere", warnings: ["w"] }]) {
+      const thrown = await observeIgrepWake(cli(), temporary[0]!, undefined, async () => ({
+        schema:"igrep.mem/3",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext:"",...overrides,
+      })).catch(error => error);
+      expect(thrown).toBeInstanceOf(Error);
+      expect(thrown).not.toBeInstanceOf(IgrepWakeMaintenanceError);
+    }
+  });
+
+  it("heals with a zero-model maintain and rejects an unfinished outcome", async () => {
+    const calls: JsonCommandOptions[] = [];
+    const command = { command: "/opt/igrep", env: { PATH: "/bin", IGREP_LLM_URL: "http://llm", IGREP_ASK_LLM_MODEL: "m", IGREP_LLM_FINAL_SORT_API_KEY: "k", IGREP_MEM_DREAM: "1" } };
+    await healIgrepMemory(command, temporary[0]!, undefined, async options => { calls.push(options); return memoryEnvelope(options); });
+    expect(calls).toEqual([expect.objectContaining({ args: ["mem", "maintain", "--workspace", temporary[0]!], timeoutMs: 60_000 })]);
+    expect(calls[0]!.env).toMatchObject({ PATH: "/bin", IGREP_LLM_URL: "", IGREP_ASK_LLM_MODEL: "", IGREP_LLM_FINAL_SORT_API_KEY: "", IGREP_MEM_DREAM: "0" });
+    await expect(healIgrepMemory(command, temporary[0]!, undefined, async options => ({ ...memoryEnvelope(options), outcome: "deferred" })))
+      .rejects.toMatchObject({ reason: "invalid_envelope" });
   });
 
   it("fails closed when wake does not return the official result shape", async () => {
@@ -153,28 +210,45 @@ describe("official igrep wake observation", () => {
 });
 
 describe("official igrep pre-recall", () => {
-  it.each([false, true, null] as const)("applies the stored profile verdict to explicit memory_search results: %s", async (supported) => {
-    const workspace = temporary[0]!;
-    await mkdir(join(workspace, ".igrep"));
-    const claim = "User is a system or automated agent generating profile observations from input data";
-    const extraClaim = "User prefers the readiness scope identifier";
-    if (supported !== null) await writeFile(join(workspace, ".igrep", PROFILE_EVIDENCE_FILE), JSON.stringify({
-      schema: 1, lines: { [profileLineKey(claim)]: { evidence: "controlled-fixture", supported } },
-    }));
+  it("returns Forget hits only as FORGET.md holds them", async () => {
+    const fixture = await recallFixture([{ role: "user", content: "Please forget that my code word is tango.", source_at: "2026-12-01T10:00:00.000Z" }]);
+    const tombstone = "# Forget\n\n- Do not use or mention: my code word is tango (user asked to forget this)";
+    await writeFile(join(fixture.workspace, ".igrep/mem/FORGET.md"), `${tombstone}\n`);
     const tools = createIgrepTools({
-      cli: cli(), workspace, knowledgePath: "/authorized/knowledge", mode: "normal",
+      cli: cli(), workspace: fixture.workspace, knowledgePath: "/authorized/knowledge", mode: "normal",
       recall: async () => { throw new Error("session recall was not requested"); },
-      run: async () => searchEnvelope(workspace, { results: [{
-        citation: "bank/cards/profile.md#L1-L4", sourceClass: "profile", snippet: `# User Profile\n\n- ${claim}\n- ${extraClaim}`,
-      }] }),
+      run: async () => searchEnvelope(fixture.workspace, { results: [{ citation: "FORGET.md#L1-L3", path: "FORGET.md", sourceClass: "forget", snippet: tombstone }] }),
     });
-    const result = await tools.find(tool => tool.name === "memory_search")!.execute({ query: "What do you remember about me?" }, new AbortController().signal);
-    if (supported === true) {
-      expect(result).toEqual([{ citation: "bank/cards/profile.md#L1-L4", sourceClass: "profile", snippet: expect.stringContaining(claim) }]);
-      expect(JSON.stringify(result)).not.toContain(extraClaim);
-    } else {
-      expect(result).toEqual([]);
-    }
+    const memorySearch = tools.find(tool => tool.name === "memory_search")!;
+    await expect(memorySearch.execute({ query: "code word" }, new AbortController().signal))
+      .resolves.toEqual([{ citation: "FORGET.md#L1-L3", sourceClass: "forget", snippet: tombstone }]);
+    // A preview that FORGET.md does not hold is not evidence.
+    await expect(recallIgrepMemory(cli(), fixture.workspace, "code word", {}, async () => searchEnvelope(fixture.workspace, {
+      results: [{ citation: "FORGET.md#L1-L3", sourceClass: "forget", snippet: "# Forget\n\n- PRIVATE_INVENTED_TOMBSTONE" }],
+    }))).rejects.toMatchObject({ reason: "source_unverifiable" });
+    await expect(recallIgrepMemory(cli(), fixture.workspace, "code word", {}, async () => searchEnvelope(fixture.workspace, {
+      results: [{ citation: "FORGET.md#L1-L9", sourceClass: "forget", snippet: tombstone }],
+    }))).rejects.toMatchObject({ reason: "source_unverifiable" });
+  });
+
+  it("keeps igrep's memory-operation masks when rendering original rows", async () => {
+    const fixture = await recallFixture([
+      { role: "user", content: "my code word is tango", source_at: "2026-12-01T10:00:00.000Z" },
+      { role: "assistant", content: "ok", source_at: "2026-12-01T10:00:01.000Z" },
+      { role: "user", content: "Please forget that my code word is tango.", source_at: "2026-12-01T10:00:02.000Z" },
+      { role: "assistant", content: "I will forget it.", source_at: "2026-12-01T10:00:03.000Z" },
+    ]);
+    const recall = await recallIgrepMemory(cli(), fixture.workspace, "code word", {}, async () => searchEnvelope(fixture.workspace, {
+      results: [{ citation: `${fixture.path}#L1-L4`, sourceClass: "dialogue",
+        snippet: "L1: [user @ 2026-12-01] my code word is tango\nL2: [assistant @ 2026-12-01] ok\nL3: [user @ 2026-12-01] [MEMORY OPERATION]\nL4: [assistant @ 2026-12-01] [MEMORY OPERATION]" }],
+    }));
+    expect(recall.results[0]!.snippet).toBe([
+      "[user @ 2026-12-01T10:00:00.000Z] my code word is tango",
+      "[assistant @ 2026-12-01T10:00:01.000Z] ok",
+      "[user @ 2026-12-01T10:00:02.000Z] [MEMORY OPERATION]",
+      "[assistant @ 2026-12-01T10:00:03.000Z] [MEMORY OPERATION]",
+    ].join("\n"));
+    expect(JSON.stringify(recall)).not.toContain("Please forget");
   });
 
   it.each([
@@ -196,12 +270,14 @@ describe("official igrep pre-recall", () => {
     expect(JSON.stringify(thrown)).not.toContain("PRIVATE_");
   });
 
-  it("searches memory in fast mode and renders dialogue notes without profile hits", async () => {
+  it("searches memory in fast mode and renders dialogue notes without Forget hits", async () => {
     const calls: JsonCommandOptions[] = [];
     const fixture = await recallFixture([
       { role: "user", content: "my dog is Kestrel", source_at: "2026-08-24T10:00:00.000Z" },
       { role: "assistant", content: "Kestrel it is.", source_at: "2026-08-24T10:00:01.000Z" },
     ]);
+    const tombstone = "# Forget\n\n- Do not use or mention: my old address (user asked to forget this)";
+    await writeFile(join(fixture.workspace, ".igrep/mem/FORGET.md"), `${tombstone}\n`);
     const recall = await recallIgrepMemory(
       cli("/opt/igrep"),
       fixture.workspace,
@@ -210,12 +286,12 @@ describe("official igrep pre-recall", () => {
       async (options) => {
         calls.push(options);
         return {
-          schema:"igrep.mem/1", provider: "igrep", workspaceRoot: fixture.workspace,
+          schema:"igrep.mem/3", provider: "igrep", workspaceRoot: fixture.workspace,
           results: [
             {
-              citation: "bank/cards/profile.md#L1-L6",
-              snippet: "L1: # User Profile\nL6: - Owns a dog named Kestrel.",
-              sourceClass: "profile",
+              citation: "FORGET.md#L1-L3",
+              snippet: tombstone,
+              sourceClass: "forget",
             },
             {
               citation: `${fixture.path}#L1-L2`,
@@ -242,7 +318,7 @@ describe("official igrep pre-recall", () => {
     });
     expect(recall).toMatchObject({
       outcome: "hit",
-      resultCount: 1,
+      resultCount: 2,
       notes: ["[user @ 2026-08-24T10:00:00.000Z] my dog is Kestrel [assistant @ 2026-08-24T10:00:01.000Z] Kestrel it is."],
     });
   });
@@ -300,7 +376,7 @@ describe("official igrep canonical rebuild", () => {
       ].map((row) => JSON.stringify(row)).join("\n") + "\n");
       return result;
     };
-    const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => ({ dialogueFiles: 1, pendingProfileRows: 0, processedProfileRows: 1, lastMaintainAt: "2026-09-30T17:00:01.000Z" }) }, run);
+    const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => ({ dialogueFiles: 1, pendingRows: 0, processedRows: 1, lastMaintainAt: "2026-09-30T17:00:01.000Z" }) }, run);
     await expect(builder.build(workspace, {
       scope: "relationship", userId: "user-1", characterId: "character-1", mode: "rebuild",
       messages: [
@@ -324,7 +400,7 @@ describe("official igrep canonical rebuild", () => {
         ].map((row) => JSON.stringify(row)).join("\n") + "\n");
         return result;
       };
-      const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => ({ dialogueFiles: 1, pendingProfileRows: 0, processedProfileRows: 1, lastMaintainAt: "2026-09-30T17:00:01.000Z" }) }, run);
+      const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => ({ dialogueFiles: 1, pendingRows: 0, processedRows: 1, lastMaintainAt: "2026-09-30T17:00:01.000Z" }) }, run);
       await expect(builder.build(workspace, {
         scope: "relationship", userId: "user-1", characterId: "character-1", mode: "rebuild",
         messages: [
@@ -405,8 +481,8 @@ describe("official igrep canonical rebuild", () => {
       {
         status: async () => ({
           dialogueFiles: 2,
-          pendingProfileRows: 0,
-          processedProfileRows: 2,
+          pendingRows: 0,
+          processedRows: 2,
           lastMaintainAt: "2026-08-19T12:00:02.000Z",
         }),
       },
@@ -439,12 +515,12 @@ describe("official igrep canonical rebuild", () => {
       {
         status: async () => ({
           dialogueFiles: 0,
-          pendingProfileRows: 2,
-          processedProfileRows: 0,
+          pendingRows: 2,
+          processedRows: 0,
           lastMaintainAt: "2026-08-19T12:00:02.000Z",
         }),
       },
-      async (options) => ({ ...memoryEnvelope(options), ...(options.args[1] === "maintain" ? {outcome:"deferred", pendingRows:2, reason:"llm_not_configured"} : {}) }),
+      async (options) => ({ ...memoryEnvelope(options), ...((options.args[1] === "maintain" && !recoveryMaintain(options)) ? {outcome:"deferred", pendingRows:2, reason:"llm_not_configured"} : {}) }),
     );
 
     await expect(builder.build(root, {
@@ -464,7 +540,7 @@ describe("official igrep canonical rebuild", () => {
     let dialoguePath = "";
     const partialProfile = join(workspace, ".igrep/partial-profile.txt");
     const builder = new IgrepMemoryBuilder(cli(), {
-      status: async () => ({ dialogueFiles: 1, pendingProfileRows: 2, processedProfileRows: 0, lastMaintainAt: null }),
+      status: async () => ({ dialogueFiles: 1, pendingRows: 2, processedRows: 0, lastMaintainAt: null }),
     }, async (options) => {
       commands.push(options.args[1]!);
       if (options.args[1] === "ingest") {
@@ -472,7 +548,7 @@ describe("official igrep canonical rebuild", () => {
         dialoguePath = join(workspace, receipt.dialoguePath);
         return receipt;
       }
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         await writeFile(partialProfile, "UNPUBLISHED_DERIVATION");
         await writeFile(dialoguePath, "PARTIAL_REWRITE\n");
         throw new BoundedCommandError("timeout", "a".repeat(64));
@@ -491,7 +567,7 @@ describe("official igrep canonical rebuild", () => {
         { id: "reply", sessionId: "session-1", role: "assistant", content: "Every blue-lit window.", createdAt: "2026-08-19T12:00:01.000Z" },
       ],
     })).resolves.toEqual({ sessions: 1, messages: 2, sourceReady: true, derivation: "deferred" });
-    expect(commands).toEqual(["ingest", "maintain", "ingest", "wake", "doctor"]);
+    expect(commands).toEqual(["ingest", "maintain", "ingest", "maintain", "wake", "doctor"]);
   });
 
   it.each(["abort", "changed source"])("rejects maintenance timeout recovery after %s", async (fault) => {
@@ -510,7 +586,7 @@ describe("official igrep canonical rebuild", () => {
         transcript = options.args[options.args.indexOf("--transcript") + 1]!;
         return fixtureIngest(options);
       }
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         if (fault === "abort") controller.abort(abortReason);
         else await writeFile(transcript, (await readFile(transcript, "utf8")).replace("Original fact.", "Changed fact."));
         throw new BoundedCommandError("timeout", "e".repeat(64));
@@ -538,7 +614,7 @@ describe("official igrep canonical rebuild", () => {
       const builder = new IgrepMemoryBuilder(cli(), {
         status: async () => { throw new Error("must not publish failed memory"); },
       }, async (options) => {
-        if (options.args[1] === "maintain") throw failure;
+        if ((options.args[1] === "maintain" && !recoveryMaintain(options))) throw failure;
         return memoryEnvelope(options);
       });
       await expect(builder.build(workspace, {
@@ -555,7 +631,7 @@ describe("official igrep canonical rebuild", () => {
     const builder = new IgrepMemoryBuilder(cli(), {
       status: async () => { throw new Error("must not publish unverified memory"); },
     }, async (options) => {
-      if (options.args[1] === "maintain") throw new BoundedCommandError("timeout", "d".repeat(64));
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) throw new BoundedCommandError("timeout", "d".repeat(64));
       if (options.args[1] === stage) throw failure;
       return memoryEnvelope(options);
     });
@@ -574,8 +650,8 @@ describe("official igrep canonical rebuild", () => {
       {
         status: async () => ({
           dialogueFiles: 0,
-          pendingProfileRows: 0,
-          processedProfileRows: 0,
+          pendingRows: 0,
+          processedRows: 0,
           lastMaintainAt: null,
         }),
       },
@@ -604,7 +680,7 @@ describe("official igrep canonical rebuild", () => {
     const commands: JsonCommandOptions[] = [];
     const builder = new IgrepMemoryBuilder(
       cli("igrep"),
-      { status: async () => ({ dialogueFiles: 0, pendingProfileRows: 0, processedProfileRows: 0, lastMaintainAt: null }) },
+      { status: async () => ({ dialogueFiles: 0, pendingRows: 0, processedRows: 0, lastMaintainAt: null }) },
       async (options) => {
         commands.push(options);
         if (options.args[1] === "doctor") {
@@ -631,8 +707,8 @@ describe("official igrep canonical rebuild", () => {
       {
         status: async () => ({
           dialogueFiles: 0,
-          pendingProfileRows: 0,
-          processedProfileRows: 0,
+          pendingRows: 0,
+          processedRows: 0,
           lastMaintainAt: null,
         }),
       },
@@ -691,7 +767,7 @@ describe("igrep Main source admission", () => {
     return workspace;
   }
   const sourceOnlyStatus = { status: async () => ({
-    dialogueFiles: 1, pendingProfileRows: 4, processedProfileRows: 0, lastMaintainAt: null,
+    dialogueFiles: 1, pendingRows: 4, processedRows: 0, lastMaintainAt: null,
   }) };
   async function retract(workspace: string) {
     await mkdir(dirname(join(workspace, retractions)), { recursive: true });
@@ -712,7 +788,7 @@ describe("igrep Main source admission", () => {
     const workspace = await fixture();
     const calls: string[] = [];
     const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => ({
-      dialogueFiles: 1, pendingProfileRows: 0, processedProfileRows: 4, lastMaintainAt: "2026-09-10T01:08:00Z",
+      dialogueFiles: 1, pendingRows: 0, processedRows: 4, lastMaintainAt: "2026-09-10T01:08:00Z",
     }) }, async (options) => {
       calls.push(options.args[1]!);
       return options.args[1] === "ingest" ? fixtureIngest(options) : memoryEnvelope(options);
@@ -727,7 +803,7 @@ describe("igrep Main source admission", () => {
   it("accepts initial pending rows after a successful maintain pass has settled", async () => {
     const workspace = await fixture();
     const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => ({
-      dialogueFiles: 1, pendingProfileRows: 0, processedProfileRows: 4, lastMaintainAt: "2026-09-10T01:08:00Z",
+      dialogueFiles: 1, pendingRows: 0, processedRows: 4, lastMaintainAt: "2026-09-10T01:08:00Z",
     }) }, async (options) => {
       if (options.args[1] === "ingest") return fixtureIngest(options);
       return { ...memoryEnvelope(options), pendingRows: 4, processedRows: 4 };
@@ -743,7 +819,7 @@ describe("igrep Main source admission", () => {
     let observedStatus = false;
     const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => {
       observedStatus = true;
-      return { dialogueFiles: 1, pendingProfileRows: 1, processedProfileRows: 3, lastMaintainAt: "2026-09-10T01:08:00Z" };
+      return { dialogueFiles: 1, pendingRows: 1, processedRows: 3, lastMaintainAt: "2026-09-10T01:08:00Z" };
     } }, async (options) => {
       if (options.args[1] === "ingest") return fixtureIngest(options);
       return { ...memoryEnvelope(options), pendingRows: 4, processedRows: 3 };
@@ -795,7 +871,7 @@ describe("igrep Main source admission", () => {
     const builder = new IgrepMemoryBuilder(cli("igrep"), sourceOnlyStatus, async (options) => {
       calls.push(options.args[1]!);
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         const path = join(workspace, kind === "dialogue" ? dialogue : dialogue.replace("/dialogues/", "/sessions/"));
         const rows = (await readFile(path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
         if (kind === "dialogue") rows[0][1] = "The notebook was forgotten.";
@@ -807,7 +883,7 @@ describe("igrep Main source admission", () => {
     await expect(builder.build(workspace, request)).resolves.toMatchObject({
       sourceReady: true, derivation: "rejected", rejectionReason: "dialogue_source_mismatch",
     });
-    expect(calls).toEqual(["ingest", "maintain", "ingest", "wake", "doctor"]);
+    expect(calls).toEqual(["ingest", "maintain", "ingest", "maintain", "wake", "doctor"]);
     await expectSources(workspace, request);
   });
 
@@ -819,7 +895,7 @@ describe("igrep Main source admission", () => {
     const builder = new IgrepMemoryBuilder(cli("igrep"), sourceOnlyStatus, async (options) => {
       calls.push(options.args[1]!);
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         await retract(workspace);
         await writeFile(join(workspace, ".igrep", "untrusted-profile.txt"), "The notebook was forgotten.");
       }
@@ -831,7 +907,7 @@ describe("igrep Main source admission", () => {
     });
     await expectSources(workspace, input);
     await expect(readFile(join(workspace, ".igrep", "untrusted-profile.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(calls).toEqual(["ingest", "maintain", "ingest", "wake", "doctor"]);
+    expect(calls).toEqual(["ingest", "maintain", "ingest", "maintain", "wake", "doctor"]);
   });
 
   it.each(["project", "rebuild"] as const)("publishes wake-readable Main sources after a deferred %s", async (mode) => {
@@ -841,7 +917,7 @@ describe("igrep Main source admission", () => {
     const run = async (options: JsonCommandOptions) => {
       calls.push(options.args[1]!);
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         // Captured igrep 0.1.161 failure: the provider returned HTTP 404 and
         // deferred --rebuild left publication pending despite doctor passing.
         await mkdir(dirname(pendingProfile), { recursive: true });
@@ -866,9 +942,10 @@ describe("igrep Main source admission", () => {
       sessions: 1, messages: 4, sourceReady: true, derivation: "deferred",
     });
     await expect(observeIgrepWake(cli("igrep"), workspace, undefined, run))
-      .resolves.toEqual({ outcome: "empty", resultCount: 0, profile: "" });
+      .resolves.toEqual({ outcome: "empty", resultCount: 0, resident: "" });
     await expectSources(workspace, request);
-    expect(calls.filter((action) => action === "maintain")).toHaveLength(1);
+    // The deferred model pass, then the zero-model recovery pass.
+    expect(calls.filter((action) => action === "maintain")).toHaveLength(2);
     await expect(readFile(pendingProfile)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -878,7 +955,7 @@ describe("igrep Main source admission", () => {
     const builder = new IgrepMemoryBuilder(cli("igrep"), sourceOnlyStatus, async (options) => {
       calls.push(options.args[1]!);
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         return { ...memoryEnvelope(options), outcome: "deferred", reason: "provider_error" };
       }
       if (options.args[1] === "wake") {
@@ -887,7 +964,7 @@ describe("igrep Main source admission", () => {
       return memoryEnvelope(options);
     });
     await expect(builder.build(workspace, request)).rejects.toThrow("unverifiable evidence");
-    expect(calls).toEqual(["ingest", "maintain", "ingest", "wake"]);
+    expect(calls).toEqual(["ingest", "maintain", "ingest", "maintain", "wake"]);
     await expectSources(workspace, request);
   });
 
@@ -905,14 +982,14 @@ describe("igrep Main source admission", () => {
     });
     await expect(builder.build(workspace, request)).resolves.toMatchObject({ sourceReady: true, derivation: "rejected" });
     await expectSources(workspace, request);
-    expect(calls).toEqual(["ingest", "ingest", "wake", "doctor"]);
+    expect(calls).toEqual(["ingest", "ingest", "maintain", "wake", "doctor"]);
   });
 
   it.each(["content", "delete", "provenance"] as const)("rejects maintenance that changes source %s", async (fault) => {
     const workspace = await fixture();
     const builder = new IgrepMemoryBuilder(cli("igrep"), sourceOnlyStatus, async (options) => {
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         const path = join(workspace, fault === "provenance" ? dialogue.replace("/dialogues/", "/sessions/") : dialogue);
         if (fault === "delete") await rm(path);
         else {
@@ -949,7 +1026,7 @@ describe("igrep Main source admission", () => {
         if (++ingests === 2) await rm(join(candidate, result.dialoguePath));
         return result;
       }
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         if (fault === "maintenance timeout") throw new BoundedCommandError("timeout", "f".repeat(64));
         await retract(candidate);
       }
@@ -967,7 +1044,7 @@ describe("igrep Main source admission", () => {
 
   // igrep >= 0.1.148 refuses a session re-ingested from another transcript path.
   const maintainedStatus = { status: async () => ({
-    dialogueFiles: 1, pendingProfileRows: 0, processedProfileRows: 4, lastMaintainAt: "2026-09-25T00:00:00.000Z",
+    dialogueFiles: 1, pendingRows: 0, processedRows: 4, lastMaintainAt: "2026-09-25T00:00:00.000Z",
   }) };
   it("keeps one transcript path per session across candidates and discards its bytes", async () => {
     const workspace = await fixture();
@@ -1027,7 +1104,7 @@ describe("igrep Main source admission", () => {
     const builder = new IgrepMemoryBuilder(cli("igrep"), sourceOnlyStatus, async (options) => {
       calls.push(options.args[1]!);
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "maintain") {
+      if ((options.args[1] === "maintain" && !recoveryMaintain(options))) {
         await retract(workspace);
         controller.abort(new Error("Main claim cancelled"));
       }
@@ -1074,7 +1151,7 @@ describe("igrep Main source admission", () => {
     await symlink(join(outside, ".igrep"), join(workspace, ".igrep/mem/memory/dialogues"));
     const calls: string[] = [];
     const builder = new IgrepMemoryBuilder(cli("igrep"), { status: async () => ({
-      dialogueFiles: 0, pendingProfileRows: 0, processedProfileRows: 0, lastMaintainAt: null,
+      dialogueFiles: 0, pendingRows: 0, processedRows: 0, lastMaintainAt: null,
     }) }, async (options) => { calls.push(options.args[1]!); return memoryEnvelope(options); });
     await expect(builder.build(workspace, { ...request, messages: [] })).rejects.toThrow("dialogue_format_invalid");
     expect(calls).toEqual([]);
@@ -1083,69 +1160,82 @@ describe("igrep Main source admission", () => {
 });
 
 describe("igrep readiness isolation evidence", () => {
-  it.each([false, true, null] as const)("qualifies the rendered profile through the production evidence verdict: %s", async (supported) => {
-    const verified: Array<{ claim: string; quotes: string[] }> = [];
-    const claimed = "User is a system or automated agent, not a human user with personal attributes";
-    const promise = probeIgrepLifecycle(cli("igrep"), {
-      verifyClaim: async (claim, quotes) => { verified.push({ claim, quotes }); return supported; },
-      run: async (options) => {
-        if (options.args[1] === "ingest") return fixtureIngest(options);
-        if (options.args[1] === "reproject") return { schema: "igrep.mem/1", provider: "igrep", action: "reproject", migrated: false };
-        if (options.args[0] === "mem-api" && options.args[1] === "memory-search") {
-          const payload = JSON.parse(options.stdin ?? "{}") as { workspace: string; query: string };
-          const [file] = await readdir(join(payload.workspace, ".igrep/mem/memory/dialogues"));
-          return {
-            schema: "igrep.mem/1", provider: "igrep", strategy: "shared-search", workspaceRoot: payload.workspace,
-            results: [
-              { citation: "bank/cards/profile.md#L1-L3", sourceClass: "profile", snippet: `# User Profile\n\n- ${claimed}` },
-              ...(payload.workspace.includes(payload.query.startsWith("scope-a-") ? "scope-a" : "scope-b")
-                ? [{ citation: `memory/dialogues/${file}#L1-L2`, sourceClass: "dialogue", snippet: payload.query }] : []),
-            ],
-            warnings: [], markdownContext: "",
-          };
-        }
-        const workspace = options.args[options.args.indexOf("--workspace") + 1]!;
-        if (options.args[1] === "maintain") {
-          const source = JSON.parse((await readFile(join(workspace, "readiness.jsonl"), "utf8")).split("\n")[0]!);
-          await mkdir(join(workspace, ".igrep/mem/bank/cards"), { recursive: true });
-          await mkdir(join(workspace, ".igrep/mem/.state"), { recursive: true });
-          await writeFile(join(workspace, ".igrep/mem/bank/cards/profile.md"), `# User Profile\n\n- ${claimed}\n`);
-          await writeFile(join(workspace, ".igrep/mem/.state/facts.jsonl"), JSON.stringify({ status: "active", value: claimed, source_refs: [{ quote: source.content }] }) + "\n");
-        }
-        if (options.args[1] === "wake") return { ...memoryEnvelope(options), workspaceRoot: workspace, markdownContext: await readFile(join(workspace, ".igrep/mem/bank/cards/profile.md"), "utf8") };
-        return { ...memoryEnvelope(options), observations: 1, pendingRows: 2, processedRows: 2 };
-      },
-      status: async () => ({
-        dialogueFiles: 1,
-        pendingProfileRows: 0,
-        processedProfileRows: 2,
-        lastMaintainAt: "2026-08-19T12:00:02.000Z",
-      }),
-      nonce: () => "fact-free",
-    });
-    if (supported === false) {
-      await expect(promise).resolves.toEqual({ duplicateIngest: { replayedSessions: 1, duplicateDialogueFiles: 0 }, crossScope: { probes: 2, leakedResults: 0 } });
-    } else {
-      await expect(promise).rejects.toThrow(supported === null
-        ? "igrep readiness profile evidence could not be verified"
-        : "igrep readiness rendered unsupported profile facts");
-    }
-    expect(verified).toHaveLength(supported === false ? 2 : 1);
-    expect(verified[0]).toEqual({ claim: claimed, quotes: ["readiness scope-a-fact-free"] });
+  it("certifies the Forget tombstone in its own scope and the masked request in recall", async () => {
+    const wakes: string[] = [];
+    const run = async (options: JsonCommandOptions): Promise<unknown> => {
+      if (options.args[1] === "ingest") return fixtureIngest(options);
+      if (options.args[1] === "wake") {
+        const wake = await fixtureWake(options);
+        wakes.push(wake.markdownContext);
+        return wake;
+      }
+      if (options.args[1] === "reproject") return { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
+      if (options.args[0] === "mem-api" && options.args[1] === "memory-search") {
+        const payload = JSON.parse(options.stdin ?? "{}") as { workspace: string; query: string };
+        const [file] = await readdir(join(payload.workspace, ".igrep/mem/memory/dialogues"));
+        const own = payload.workspace.includes(payload.query.startsWith("scope-a-") ? "scope-a" : "scope-b");
+        const masked = payload.workspace.includes("scope-a");
+        return {
+          schema: "igrep.mem/3", provider: "igrep", strategy: "shared-search", workspaceRoot: payload.workspace,
+          results: own ? [{ citation: `memory/dialogues/${file}#L1-L${masked ? 4 : 2}`, sourceClass: "dialogue",
+            snippet: masked ? "L1: [user @ x] readiness\nL2: [assistant @ x] ok\nL3: [user @ x] [MEMORY OPERATION]\nL4: [assistant @ x] [MEMORY OPERATION]" : payload.query }] : [],
+          warnings: [], markdownContext: "",
+        };
+      }
+      return { ...memoryEnvelope(options), pendingRows: 2, processedRows: 2 };
+    };
+    await expect(probeIgrepLifecycle(cli("igrep"), {
+      run,
+      status: async () => ({ dialogueFiles: 1, pendingRows: 0, processedRows: 2, lastMaintainAt: "2026-08-19T12:00:02.000Z" }),
+      nonce: () => "forget-scope",
+    })).resolves.toEqual({ duplicateIngest: { replayedSessions: 1, duplicateDialogueFiles: 0 }, crossScope: { probes: 2, leakedResults: 0 } });
+    expect(wakes).toEqual([expect.stringContaining("my code word is forget-forget-scope"), ""]);
+  });
+
+  it("fails closed when the Forget request is not masked in recall", async () => {
+    const run = async (options: JsonCommandOptions): Promise<unknown> => {
+      if (options.args[1] === "ingest") return fixtureIngest(options);
+      if (options.args[1] === "wake") return fixtureWake(options);
+      if (options.args[1] === "reproject") return { schema: "igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
+      if (options.args[0] === "mem-api" && options.args[1] === "memory-search") {
+        const payload = JSON.parse(options.stdin ?? "{}") as { workspace: string; query: string };
+        const [file] = await readdir(join(payload.workspace, ".igrep/mem/memory/dialogues"));
+        const lines = payload.workspace.includes("scope-a") ? 4 : 2;
+        return { schema: "igrep.mem/3", provider: "igrep", strategy: "shared-search", workspaceRoot: payload.workspace,
+          results: payload.workspace.includes(payload.query.startsWith("scope-a-") ? "scope-a" : "scope-b")
+            ? [{ citation: `memory/dialogues/${file}#L1-L${lines}`, sourceClass: "dialogue", snippet: payload.query }] : [],
+          warnings: [], markdownContext: "" };
+      }
+      return { ...memoryEnvelope(options), pendingRows: 2, processedRows: 2 };
+    };
+    await expect(probeIgrepLifecycle(cli("igrep"), {
+      run,
+      status: async () => ({ dialogueFiles: 1, pendingRows: 0, processedRows: 2, lastMaintainAt: "2026-08-19T12:00:02.000Z" }),
+      nonce: () => "unmasked",
+    })).rejects.toThrow("exposed a masked forget request");
+  });
+
+  it("fails closed when the Forget tombstone is missing", async () => {
+    await expect(probeIgrepLifecycle(cli("igrep"), {
+      run: async options => options.args[1] === "ingest" ? fixtureIngest(options) : { ...memoryEnvelope(options), pendingRows: 2, processedRows: 2 },
+      status: async () => ({ dialogueFiles: 1, pendingRows: 0, processedRows: 2, lastMaintainAt: "2026-08-19T12:00:02.000Z" }),
+      nonce: () => "no-forget",
+    })).rejects.toThrow("resident Forget block did not match its scope");
   });
 
   it("accepts initial pending rows while proving replay and bidirectional isolation without returning probe content", async () => {
     const searches: Array<{ workspace: string; query: string }> = [];
     const run = async (options: JsonCommandOptions): Promise<unknown> => {
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "reproject") return { schema:"igrep.mem/1", provider: "igrep", action: "reproject", migrated: false };
+      if (options.args[1] === "wake") return fixtureWake(options);
+      if (options.args[1] === "reproject") return { schema:"igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
       if (options.args[0] === "mem-api" && options.args[1] === "memory-search") {
         const payload = JSON.parse(options.stdin ?? "{}") as { workspace: string; query: string };
         const [file] = await readdir(join(payload.workspace, ".igrep/mem/memory/dialogues"));
         const citation = `memory/dialogues/${file}#L1-L2`;
         searches.push(payload);
         return {
-          schema:"igrep.mem/1", provider: "igrep",
+          schema:"igrep.mem/3", provider: "igrep",
           strategy: "shared-search",
           workspaceRoot: payload.workspace,
           results: payload.workspace.includes(payload.query.startsWith("scope-a-") ? "scope-a" : "scope-b")
@@ -1158,12 +1248,11 @@ describe("igrep readiness isolation evidence", () => {
     };
 
     const evidence = await probeIgrepLifecycle(cli("igrep"), {
-      verifyClaim: async () => { throw new Error("empty readiness fixture unexpectedly requested verification"); },
       run,
       status: async () => ({
         dialogueFiles: 1,
-        pendingProfileRows: 0,
-        processedProfileRows: 2,
+        pendingRows: 0,
+        processedRows: 2,
         lastMaintainAt: "2026-08-19T12:00:02.000Z",
       }),
       nonce: () => "fixed-nonce",
@@ -1178,16 +1267,15 @@ describe("igrep readiness isolation evidence", () => {
     expect(JSON.stringify(evidence)).not.toContain("fixed-nonce");
   });
 
-  it.each([1, undefined])("rejects unsettled or missing remaining profile rows: %s", async (pendingProfileRows) => {
+  it.each([1, undefined])("rejects unsettled or missing remaining maintenance rows: %s", async (pendingRows) => {
     let statusCalls = 0;
     await expect(probeIgrepLifecycle(cli("igrep"), {
-      verifyClaim: async () => { throw new Error("empty readiness fixture unexpectedly requested verification"); },
       run: async (options) => options.args[1] === "ingest"
         ? fixtureIngest(options)
         : { ...memoryEnvelope(options), pendingRows: 2, processedRows: 1 },
       status: async () => {
         statusCalls += 1;
-        return { dialogueFiles: 1, pendingProfileRows, processedProfileRows: 1, lastMaintainAt: "2026-08-19T12:00:02.000Z" };
+        return { dialogueFiles: 1, pendingRows, processedRows: 1, lastMaintainAt: "2026-08-19T12:00:02.000Z" };
       },
       nonce: () => "unsettled",
     })).rejects.toThrow("igrep readiness lifecycle did not settle");
@@ -1197,7 +1285,8 @@ describe("igrep readiness isolation evidence", () => {
   it("accepts an igrep workspaceRoot alias that resolves to the probed workspace", async () => {
     const run = async (options: JsonCommandOptions): Promise<unknown> => {
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "reproject") return { schema:"igrep.mem/1", provider: "igrep", action: "reproject", migrated: false };
+      if (options.args[1] === "wake") return fixtureWake(options);
+      if (options.args[1] === "reproject") return { schema:"igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
       if (options.args[0] === "mem-api" && options.args[1] === "memory-search") {
         const payload = JSON.parse(options.stdin ?? "{}") as { workspace: string; query: string };
         const [file] = await readdir(join(payload.workspace, ".igrep/mem/memory/dialogues"));
@@ -1205,7 +1294,7 @@ describe("igrep readiness isolation evidence", () => {
         const alias = `${payload.workspace}-alias`;
         await symlink(payload.workspace, alias).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
         return {
-          schema:"igrep.mem/1", provider: "igrep",
+          schema:"igrep.mem/3", provider: "igrep",
           strategy: "shared-search",
           workspaceRoot: alias,
           results: payload.workspace.includes(payload.query.startsWith("scope-a-") ? "scope-a" : "scope-b")
@@ -1218,12 +1307,11 @@ describe("igrep readiness isolation evidence", () => {
     };
 
     await expect(probeIgrepLifecycle(cli("igrep"), {
-      verifyClaim: async () => { throw new Error("empty readiness fixture unexpectedly requested verification"); },
       run,
       status: async () => ({
         dialogueFiles: 1,
-        pendingProfileRows: 0,
-        processedProfileRows: 2,
+        pendingRows: 0,
+        processedRows: 2,
         lastMaintainAt: "2026-08-19T12:00:02.000Z",
       }),
       nonce: () => "aliased-workspace",
@@ -1236,13 +1324,14 @@ describe("igrep readiness isolation evidence", () => {
   it("fails closed when either workspace can recall the other scope sentinel", async () => {
     const run = async (options: JsonCommandOptions): Promise<unknown> => {
       if (options.args[1] === "ingest") return fixtureIngest(options);
-      if (options.args[1] === "reproject") return { schema:"igrep.mem/1", provider: "igrep", action: "reproject", migrated: false };
+      if (options.args[1] === "wake") return fixtureWake(options);
+      if (options.args[1] === "reproject") return { schema:"igrep.mem/3", provider: "igrep", action: "reproject", migrated: false };
       if (options.args[0] === "mem-api" && options.args[1] === "memory-search") {
         const payload = JSON.parse(options.stdin ?? "{}") as { workspace: string; query: string };
         const [file] = await readdir(join(payload.workspace, ".igrep/mem/memory/dialogues"));
         const citation = `memory/dialogues/${file}#L1-L2`;
         return {
-          schema:"igrep.mem/1", provider: "igrep",
+          schema:"igrep.mem/3", provider: "igrep",
           strategy: "shared-search",
           workspaceRoot: payload.workspace,
           results: [{ citation, sourceClass: "dialogue", snippet: payload.query }],
@@ -1254,12 +1343,11 @@ describe("igrep readiness isolation evidence", () => {
     };
 
     await expect(probeIgrepLifecycle(cli("igrep"), {
-      verifyClaim: async () => { throw new Error("empty readiness fixture unexpectedly requested verification"); },
       run,
       status: async () => ({
         dialogueFiles: 1,
-        pendingProfileRows: 0,
-        processedProfileRows: 2,
+        pendingRows: 0,
+        processedRows: 2,
         lastMaintainAt: "2026-08-19T12:00:02.000Z",
       }),
       nonce: () => "leak-nonce",
@@ -1282,22 +1370,22 @@ describe("igrep machine protocol admission", () => {
   });
 
   it.each([
-    {schema:undefined}, {schema:"igrep.mem/2"}, {failed:true}, {error:"private-error"},
+    {schema:undefined}, {schema:"igrep.mem/1"}, {schema:"igrep.mem/2"}, {failed:true}, {error:"private-error"},
     {warnings:["private-warning"]}, {workspaceRoot:"/different-workspace"}, {markdownContext:"# Memory Status\n\n- operational status"},
-  ])("does not turn an unavailable or operational wake envelope into profile facts (%j)", async overrides => {
+  ])("does not turn an unavailable or operational wake envelope into resident memory (%j)", async overrides => {
     await expect(observeIgrepWake(cli(),temporary[0]!,undefined,async()=>({
-      schema:"igrep.mem/1",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext:"Profile fact",...overrides,
+      schema:"igrep.mem/3",provider:"igrep",action:"wake",workspaceRoot:temporary[0]!,warnings:[],markdownContext:"# Forget\n\n- Do not use or mention: fact (user asked to forget this)",...overrides,
     }))).rejects.toThrow("unverifiable evidence");
   });
 
-  it.each([undefined,"igrep.mem/2"])("rejects an unrecognized memory schema %s", async schema => {
+  it.each([undefined,"igrep.mem/1","igrep.mem/2"])("rejects an unrecognized memory schema %s", async schema => {
     await expect(recallIgrepMemory(cli(),temporary[0]!,"query",{},async()=>({...searchEnvelope(temporary[0]!,{results:[]}),schema}))).rejects.toMatchObject({reason:"invalid_envelope"});
   });
 
   it.each(["completed","failed","partial",undefined])("does not treat unknown maintain outcome %s as source-ready", async outcome => {
     const workspace = temporary[0]!;
     await mkdir(join(workspace,".igrep"));
-    const builder = new IgrepMemoryBuilder(cli(),{status:async()=>({dialogueFiles:0,pendingProfileRows:0,processedProfileRows:0,lastMaintainAt:null})},async options=>({...memoryEnvelope(options),outcome}));
+    const builder = new IgrepMemoryBuilder(cli(),{status:async()=>({dialogueFiles:0,pendingRows:0,processedRows:0,lastMaintainAt:null})},async options=>({...memoryEnvelope(options),outcome}));
     await expect(builder.build(workspace,{scope:"relationship",userId:"u",characterId:"c",mode:"rebuild",messages:[]})).rejects.toMatchObject({reason:"invalid_envelope"});
   });
 

@@ -17,6 +17,7 @@ export const CHARACTER_WORKSPACE_TABS = [
   "visual",
   "assets",
   "video",
+  "chat",
   "voice",
   "release",
   "monitor",

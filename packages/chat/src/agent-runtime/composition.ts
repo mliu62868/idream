@@ -21,7 +21,7 @@ export interface CompanionCompositionPlan {
 export function companionIgrepConfig(mode: CompanionCompositionMode, command: string, env: Readonly<Record<string, string | undefined>> = {}): Record<string, unknown> {
   return { command, memory: mode === "normal", searchMode: "fast", memorySearchMode: "fast", sessionRecallMode: "ultra",
     sessionRecallLimit: 8, sessionRecallTimeoutMs: 60000, automaticIngest: false, automaticMaintain: false,
-    memoryRecord: false, sharedCaches: false, strictSearch: true,
+    memoryRecord: false, dream: false, memoryContract: "igrep.mem/3", residentMemory: "forget-only", sharedCaches: false, strictSearch: true,
     sourceRead: { scope: "attempt-knowledge", maxBytes: 6000, versioned: true },
     web: env.IGREP_WEB_SEARCH_PROVIDER ? { provider:env.IGREP_WEB_SEARCH_PROVIDER, url:env.IGREP_SEARXNG_URL || "", mode:"fast", maxResults:6, timeoutMs:30000, evidence:"unverified-provider-snippet" } : false,
     source: "Main committed Turn projection" };
@@ -31,7 +31,7 @@ export function companionIgrepRoutes(env: Readonly<Record<string, string | undef
   return Object.fromEntries([
     "IGREP_LLM_URL", "IGREP_LLM_MODEL", "IGREP_ASK_LLM_URL", "IGREP_ASK_LLM_MODEL",
     "IGREP_LLM_FINAL_SORT_URL", "IGREP_LLM_FINAL_SORT_MODEL", "IGREP_EMBEDDING_URL", "IGREP_EMBED_MODEL", "IGREP_EMBED_DIM",
-    "IGREP_RERANK_URL", "IGREP_RERANK_MODEL", "IGREP_RERANK_API_FORMAT", "IGREP_NO_CACHE", "IGREP_INDEX_LEVEL",
+    "IGREP_RERANK_URL", "IGREP_RERANK_MODEL", "IGREP_RERANK_API_FORMAT", "IGREP_NO_CACHE", "IGREP_INDEX_LEVEL", "IGREP_MEM_DREAM",
     "IGREP_WEB_SEARCH_PROVIDER", "IGREP_SEARXNG_URL", "IGREP_WEB_FAST_BUDGET_S", "IGREP_WEB_PROVIDER_TIMEOUT_S", "IGREP_WEB_LLM_TIMEOUT_S",
   ].map(name => [name, env[name] ?? ""]));
 }
@@ -46,7 +46,7 @@ export function companionCompositionManifest(mode: CompanionCompositionMode, igr
     compaction: { backend: "pi-durable", ...COMPANION_COMPACTION_CONFIG },
     reasoning: { generation: true, compaction: false, structured: false, totalLimit: "profile",
       inkling: { mediaToolEffort: "minimal", mediaExtraction: false, mediaBody: false } },
-    execution: { version: 80, maxSteps: authority.maxSteps, toolExecution: "sequential", maxParallelToolCalls: 1,
+    execution: { version: 81, maxSteps: authority.maxSteps, toolExecution: "sequential", maxParallelToolCalls: 1,
       mediaReply: { bufferCapableSteps: "intent-aware", pureFastPath: "explicit-hint-with-single-intent-guard", toolExcerpts: "verified-ordered-source-excerpts-skip-extraction", afterAttachment: "terminate-native-round", afterUnfulfilledSearch: "verified-status-and-independent-body", pureBody: "empty-with-main-attachment", extraction: "ordered-verbatim-blockquotes", extractionMaxOutputTokens: 1024, body: "native-loop-without-media-tools", history: "answered-card-only-replay", sharedStepBudget: true },
       kvCache: { blockAlignedEvictionStride: 8, scriptAwareTokenEstimate: true },
       retry: { provider: "once-before-stream-progress", transient: ["TRANSPORT", "MODEL_FIRST_TOKEN_TIMEOUT", "HTTP_429", "HTTP_5XX_GATEWAY"] }, backgroundCompaction: false, deadlineSource: "invocation.deadlineAt", commitBeforeProjection: true,

@@ -53,34 +53,55 @@ const QWEN21_TEXT_ENCODER_CONFIG = {
   textEncoderPrecision: "int8_convrot",
   textEncoderDevice: "cpu",
 };
-const REDCRAFT_MODEL_PATH = path.join(COMFYUI_MODEL_ROOT, "diffusion_models", "fineview_qw21_turbo_fixed_int8.safetensors");
-const REDCRAFT_MODEL_CONFIG = {
+const QWEN21_IMAGE_MODEL_PATH = path.join(COMFYUI_MODEL_ROOT, "diffusion_models", "chatrlabs_omni_qw21_step90000_int8_convrot.safetensors");
+const QWEN21_IMAGE_MODEL_CONFIG = {
   baseModel: "Qwen-Image 2.1",
-  civitaiModelId: 958009,
-  civitaiVersionId: 3407259,
-  civitaiFileId: 3299030,
-  diffusionModelPath: REDCRAFT_MODEL_PATH,
-  diffusionModelSha256: "712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f",
+  civitaiModelId: 3034876,
+  civitaiVersionId: 3448331,
+  civitaiFileId: 3352482,
+  diffusionModelPath: QWEN21_IMAGE_MODEL_PATH,
+  diffusionModelSha256: "90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e",
+  // Merged into the resident BF16 weights at load (IDreamQwen21ResidentWeights).
+  turboLora: {
+    path: path.join(COMFYUI_MODEL_ROOT, "loras", "chatrlabs-omni-turbo-8step-fp32.safetensors"),
+    sha256: "77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43",
+    repository: "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1",
+    rank: 64,
+    strength: 1,
+    merged: true,
+  },
   ...QWEN21_TEXT_ENCODER_CONFIG,
   textEncoderDevice: "mps",
   conditioningPasses: 1,
   vaePath: path.join(COMFYUI_MODEL_ROOT, "vae", "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"),
   vaeSha256: "36f56608b02077a50a08ea3dbcdb88351298ceba49948f41f9f87186378e6908",
   vaeTemporalPadding: "torch_cat",
-  precisionPolicy: "int8_exact_bf16_resident_mps",
+  precisionPolicy: "int8_bf16_resident_mps_merged_lora",
 };
 
 // One checkpoint serves every image route; workflow slots retain their task semantics.
-function redcraftRunnerConfig(workflowKey: string, apiModelId: string, workflowVersion: number) {
+function qwen21ImageRunnerConfig(workflowKey: string, apiModelId: string, workflowVersion: number) {
   return {
-    ...REDCRAFT_MODEL_CONFIG, apiModelId, workflowVersion,
+    ...QWEN21_IMAGE_MODEL_CONFIG, apiModelId, workflowVersion,
     workflowPath: fileURLToPath(new URL(`../../gen/workflows/${workflowKey}.json`, import.meta.url)),
   };
 }
-const REDCRAFT_RUNNER_CONFIG = {
-  ...redcraftRunnerConfig("redcraft-qw21t", "redcraft-qw21t", 3),
+const QWEN21_IMAGE_RUNNER_CONFIG = {
+  ...qwen21ImageRunnerConfig("redcraft-qw21t", "redcraft-qw21t", 4),
   publicSelection: { surface: "generator_image_edit" },
   capabilities: { textToImage: true, stableSeed: true, referenceImages: true, initImage: true, lora: false },
+};
+
+// Explicit-only fast preview: same checkpoint, merged four-step Turbo LoRA, text only.
+const QWEN21_FAST_PREVIEW_RUNNER_CONFIG = {
+  ...qwen21ImageRunnerConfig("omni-qw21-turbo4", "omni-qw21-turbo4", 1),
+  turboLora: {
+    ...QWEN21_IMAGE_MODEL_CONFIG.turboLora,
+    path: path.join(COMFYUI_MODEL_ROOT, "loras", "chatrlabs-omni-turbo-4step-fp32.safetensors"),
+    sha256: "9d46f2cfcf01d6980017b72e2ea11ab6ca937cd9495cb9185665e352fba543fc",
+  },
+  publicSelection: { explicitOnly: true },
+  capabilities: { textToImage: true, stableSeed: true, referenceImages: false, initImage: false, lora: false },
 };
 
 const sensitiveTags = new Set(["teen", "bdsm", "virgin"]);
@@ -340,15 +361,7 @@ async function seedCharacters(
     const mediaAssetId = `seed-image-${card.id}`;
     const age = parseAge(card.age);
     const tags = inferredTagSlugs(card);
-    const detailsMarkdown = [
-      `## Personality\n${card.personality}`,
-      `## Voice\n${card.tone}`,
-      `## Background\n${card.backstory}`,
-      `## Scenario\n${card.setup}`,
-      card.exampleDialogue.length > 0
-        ? `## Dialogue examples\n${card.exampleDialogue.map((line) => `- ${line}`).join("\n")}`
-        : "",
-    ].filter(Boolean).join("\n\n");
+    const detailsMarkdown = card.detailsMarkdown.trim();
     const personaDetails: Prisma.InputJsonObject = {
       detailsMarkdown,
       firstMessage: card.firstMessage,
@@ -967,7 +980,7 @@ async function seedAdminControlPlane() {
   );
 
   // One image checkpoint across text, edit and identity workflows. Existing
-  // databases use 2026-10-23-unify-redcraft-image-model.sql; seed never repins history.
+  // databases use 2026-12-12-omni-default-image-model.sql; seed never repins history.
   if (!existingProfileKeys.has("profile_image_default_v1")) {
     await prisma.generationModelProfile.upsert({
       where: { id: "seed-profile-image-default-redcraft-v8" },
@@ -975,20 +988,20 @@ async function seedAdminControlPlane() {
       create: {
         id: "seed-profile-image-default-redcraft-v8",
         profileKey: "profile_image_default_v1",
-        label: "Default image · RedCraft / FineView",
+        label: "Default image · Qwen 2.1 Omni",
         mode: "image",
         runner: "comfyui",
         pipelineModel: "redcraft-qw21t",
         workflowKey: "redcraft-qw21t",
-        sourceModelPath: REDCRAFT_MODEL_PATH,
+        sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
         convertedModelPath: null,
         modelFormat: "safetensors",
-        runnerConfig: REDCRAFT_RUNNER_CONFIG,
+        runnerConfig: QWEN21_IMAGE_RUNNER_CONFIG,
         defaultWidth: 832,
         defaultHeight: 1024,
         allowedOrientations: ["1:1", "4:5", "3:4", "9:16", "16:9"],
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         costMultiplier: 1,
@@ -1003,9 +1016,51 @@ async function seedAdminControlPlane() {
         dryRunSummary: {
           status: "not_run",
           source: "seed_configuration_state",
-          notes: "RedCraft / FineView six-step er_sde/simple, shift 1.31 and CFG1. Seed configuration is not live qualification evidence.",
+          notes: "Qwen 2.1 Uncensored Omni with the merged eight-step Turbo LoRA, euler/simple, Flux shift and CFG1. Seed configuration is not live qualification evidence.",
         },
         publishedAt: new Date("2026-10-23T00:00:00.000Z"),
+      },
+    });
+  }
+
+  // Existing databases use 2026-12-12-omni-fast-preview-profile.sql.
+  if (!existingProfileKeys.has("profile_image_fast_v1")) {
+    await prisma.generationModelProfile.upsert({
+      where: { id: "seed-profile-image-fast-omni-v1" },
+      update: {},
+      create: {
+        id: "seed-profile-image-fast-omni-v1",
+        profileKey: "profile_image_fast_v1",
+        label: "Fast preview · Qwen 2.1 Omni",
+        mode: "image",
+        runner: "comfyui",
+        pipelineModel: "omni-qw21-turbo4",
+        workflowKey: "omni-qw21-turbo4",
+        sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
+        convertedModelPath: null,
+        modelFormat: "safetensors",
+        runnerConfig: QWEN21_FAST_PREVIEW_RUNNER_CONFIG,
+        defaultWidth: 832,
+        defaultHeight: 1024,
+        allowedOrientations: ["1:1", "4:5", "3:4", "9:16", "16:9"],
+        steps: 4,
+        sampler: "euler",
+        scheduler: "simple",
+        cfgScale: 1,
+        costMultiplier: 0.5,
+        requiredEntitlement: null,
+        maxCount: 4,
+        concurrencyLimit: 1,
+        enabled: true,
+        rolloutPercent: 100,
+        version: 1,
+        status: "active",
+        dryRunSummary: {
+          status: "not_run",
+          source: "seed_configuration_state",
+          notes: "Qwen 2.1 Omni with the merged four-step Turbo LoRA: about half the latency of the default with visibly softer texture. Explicit selection only. Seed configuration is not live qualification evidence.",
+        },
+        publishedAt: new Date("2026-12-12T00:00:00.000Z"),
       },
     });
   }
@@ -1017,16 +1072,16 @@ async function seedAdminControlPlane() {
       create: {
         id: "seed-profile-character-image-single-identity-redcraft-v1",
         profileKey: "character-image-single-identity-redcraft",
-        label: "Character Single-Reference Identity (RedCraft / FineView)",
+        label: "Character Single-Reference Identity (Qwen 2.1 Omni)",
         mode: "image",
         runner: "comfyui",
         pipelineModel: "redcraft-image-edit",
         workflowKey: "qwen-image-edit-img2img",
-        sourceModelPath: REDCRAFT_MODEL_PATH,
+        sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
         convertedModelPath: null,
         modelFormat: "safetensors",
         runnerConfig: {
-          ...redcraftRunnerConfig("qwen-image-edit-img2img", "redcraft-image-edit", 6),
+          ...qwen21ImageRunnerConfig("qwen-image-edit-img2img", "redcraft-image-edit", 7),
           templateIntent: "single_face_reference_identity_restaging",
           publicSelection: { explicitOnly: true },
           capabilities: {
@@ -1040,8 +1095,8 @@ async function seedAdminControlPlane() {
         defaultWidth: 832,
         defaultHeight: 1216,
         allowedOrientations: ["4:5", "3:4", "1:1"],
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         costMultiplier: 1.3,
@@ -1055,7 +1110,7 @@ async function seedAdminControlPlane() {
         dryRunSummary: {
           status: "not_run",
           source: "seed_configuration_state",
-          notes: "RedCraft / FineView with its fixed six-step er_sde/simple recipe. Seed configuration is not live qualification evidence.",
+          notes: "Qwen 2.1 Omni with its fixed eight-step Turbo euler/simple recipe. Seed configuration is not live qualification evidence.",
         },
         publishedAt: new Date("2026-10-23T00:00:00.000Z"),
       },
@@ -1067,16 +1122,16 @@ async function seedAdminControlPlane() {
     where: { id: "seed-profile-chat-image-edit-v1" },
     update: {
       profileKey: "chat-image-edit",
-      label: "Chat Image Edit (RedCraft / FineView)",
+      label: "Chat Image Edit (Qwen 2.1 Omni)",
       mode: "image",
       runner: "comfyui",
       pipelineModel: "redcraft-image-edit",
       workflowKey: "qwen-image-edit-img2img",
-      sourceModelPath: REDCRAFT_MODEL_PATH,
+      sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
       convertedModelPath: null,
       modelFormat: "safetensors",
       runnerConfig: {
-        ...redcraftRunnerConfig("qwen-image-edit-img2img", "redcraft-image-edit", 6),
+        ...qwen21ImageRunnerConfig("qwen-image-edit-img2img", "redcraft-image-edit", 7),
         publicSelection: { surface: "generator_image_edit" },
         capabilities: {
           textToImage: false,
@@ -1089,8 +1144,8 @@ async function seedAdminControlPlane() {
       defaultWidth: 832,
       defaultHeight: 1216,
       allowedOrientations: ["4:5", "16:9", "original"],
-      steps: 6,
-      sampler: "er_sde",
+      steps: 8,
+      sampler: "euler",
       scheduler: "simple",
       cfgScale: 1,
       costMultiplier: 1.5,
@@ -1101,22 +1156,22 @@ async function seedAdminControlPlane() {
       rolloutPercent: 100,
       version: 7,
       status: "active",
-      dryRunSummary: { status: "not_run", source: "seed_configuration_state", notes: "RedCraft / FineView with its fixed six-step er_sde/simple recipe. Seed configuration is not live qualification evidence." },
+      dryRunSummary: { status: "not_run", source: "seed_configuration_state", notes: "Qwen 2.1 Omni with its fixed eight-step Turbo euler/simple recipe. Seed configuration is not live qualification evidence." },
       publishedAt: new Date("2026-10-23T00:00:00.000Z"),
     },
     create: {
       id: "seed-profile-chat-image-edit-v1",
       profileKey: "chat-image-edit",
-      label: "Chat Image Edit (RedCraft / FineView)",
+      label: "Chat Image Edit (Qwen 2.1 Omni)",
       mode: "image",
       runner: "comfyui",
       pipelineModel: "redcraft-image-edit",
       workflowKey: "qwen-image-edit-img2img",
-      sourceModelPath: REDCRAFT_MODEL_PATH,
+      sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
       convertedModelPath: null,
       modelFormat: "safetensors",
       runnerConfig: {
-        ...redcraftRunnerConfig("qwen-image-edit-img2img", "redcraft-image-edit", 6),
+        ...qwen21ImageRunnerConfig("qwen-image-edit-img2img", "redcraft-image-edit", 7),
         publicSelection: { surface: "generator_image_edit" },
         capabilities: {
           textToImage: false,
@@ -1129,8 +1184,8 @@ async function seedAdminControlPlane() {
       defaultWidth: 832,
       defaultHeight: 1216,
       allowedOrientations: ["4:5", "16:9", "original"],
-      steps: 6,
-      sampler: "er_sde",
+      steps: 8,
+      sampler: "euler",
       scheduler: "simple",
       cfgScale: 1,
       costMultiplier: 1.5,
@@ -1141,7 +1196,7 @@ async function seedAdminControlPlane() {
       rolloutPercent: 100,
       version: 7,
       status: "active",
-      dryRunSummary: { status: "not_run", source: "seed_configuration_state", notes: "RedCraft / FineView with its fixed six-step er_sde/simple recipe. Seed configuration is not live qualification evidence." },
+      dryRunSummary: { status: "not_run", source: "seed_configuration_state", notes: "Qwen 2.1 Omni with its fixed eight-step Turbo euler/simple recipe. Seed configuration is not live qualification evidence." },
       publishedAt: new Date("2026-10-23T00:00:00.000Z"),
     },
     });
@@ -1152,16 +1207,16 @@ async function seedAdminControlPlane() {
       where: { id: "seed-profile-character-image-variation-v1" },
       update: {
         profileKey: "character-image-variation",
-        label: "Character Image Variation (RedCraft / FineView)",
+        label: "Character Image Variation (Qwen 2.1 Omni)",
         mode: "image",
         runner: "comfyui",
         pipelineModel: "redcraft-multi-reference",
         workflowKey: "qwen-image-edit-multi-reference",
-        sourceModelPath: REDCRAFT_MODEL_PATH,
+        sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
         convertedModelPath: null,
         modelFormat: "safetensors",
         runnerConfig: {
-          ...redcraftRunnerConfig("qwen-image-edit-multi-reference", "redcraft-multi-reference", 8),
+          ...qwen21ImageRunnerConfig("qwen-image-edit-multi-reference", "redcraft-multi-reference", 9),
           publicSelection: { surface: "generator_image_edit" },
           capabilities: {
             textToImage: false,
@@ -1174,8 +1229,8 @@ async function seedAdminControlPlane() {
         defaultWidth: 832,
         defaultHeight: 1216,
         allowedOrientations: ["4:5", "16:9", "original"],
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         costMultiplier: 1.5,
@@ -1190,23 +1245,23 @@ async function seedAdminControlPlane() {
           status: "not_run",
           source: "seed_configuration_state",
           notes:
-            "RedCraft / FineView preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
+            "Qwen 2.1 Omni preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
         },
         publishedAt: new Date("2026-10-23T00:00:00.000Z"),
       },
       create: {
         id: "seed-profile-character-image-variation-v1",
         profileKey: "character-image-variation",
-        label: "Character Image Variation (RedCraft / FineView)",
+        label: "Character Image Variation (Qwen 2.1 Omni)",
         mode: "image",
         runner: "comfyui",
         pipelineModel: "redcraft-multi-reference",
         workflowKey: "qwen-image-edit-multi-reference",
-        sourceModelPath: REDCRAFT_MODEL_PATH,
+        sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
         convertedModelPath: null,
         modelFormat: "safetensors",
         runnerConfig: {
-          ...redcraftRunnerConfig("qwen-image-edit-multi-reference", "redcraft-multi-reference", 8),
+          ...qwen21ImageRunnerConfig("qwen-image-edit-multi-reference", "redcraft-multi-reference", 9),
           publicSelection: { surface: "generator_image_edit" },
           capabilities: {
             textToImage: false,
@@ -1219,8 +1274,8 @@ async function seedAdminControlPlane() {
         defaultWidth: 832,
         defaultHeight: 1216,
         allowedOrientations: ["4:5", "16:9", "original"],
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         costMultiplier: 1.5,
@@ -1235,7 +1290,7 @@ async function seedAdminControlPlane() {
           status: "not_run",
           source: "seed_configuration_state",
           notes:
-            "RedCraft / FineView preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
+            "Qwen 2.1 Omni preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
         },
         publishedAt: new Date("2026-10-23T00:00:00.000Z"),
       },
@@ -1247,16 +1302,16 @@ async function seedAdminControlPlane() {
       where: { id: "seed-profile-character-image-multi-identity-v1" },
       update: {
         profileKey: "character-image-multi-identity",
-        label: "Character Multi-Reference Identity (RedCraft / FineView)",
+        label: "Character Multi-Reference Identity (Qwen 2.1 Omni)",
         mode: "image",
         runner: "comfyui",
         pipelineModel: "redcraft-multi-identity",
         workflowKey: "qwen-image-edit-multi-identity",
-        sourceModelPath: REDCRAFT_MODEL_PATH,
+        sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
         convertedModelPath: null,
         modelFormat: "safetensors",
         runnerConfig: {
-          ...redcraftRunnerConfig("qwen-image-edit-multi-identity", "redcraft-multi-identity", 7),
+          ...qwen21ImageRunnerConfig("qwen-image-edit-multi-identity", "redcraft-multi-identity", 8),
           capabilities: {
             textToImage: false,
             stableSeed: true,
@@ -1268,8 +1323,8 @@ async function seedAdminControlPlane() {
         defaultWidth: 832,
         defaultHeight: 1216,
         allowedOrientations: ["4:5", "16:9"],
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         costMultiplier: 1.4,
@@ -1284,23 +1339,23 @@ async function seedAdminControlPlane() {
           status: "not_run",
           source: "seed_configuration_state",
           notes:
-            "RedCraft / FineView preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
+            "Qwen 2.1 Omni preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
         },
         publishedAt: new Date("2026-10-23T00:00:00.000Z"),
       },
       create: {
         id: "seed-profile-character-image-multi-identity-v1",
         profileKey: "character-image-multi-identity",
-        label: "Character Multi-Reference Identity (RedCraft / FineView)",
+        label: "Character Multi-Reference Identity (Qwen 2.1 Omni)",
         mode: "image",
         runner: "comfyui",
         pipelineModel: "redcraft-multi-identity",
         workflowKey: "qwen-image-edit-multi-identity",
-        sourceModelPath: REDCRAFT_MODEL_PATH,
+        sourceModelPath: QWEN21_IMAGE_MODEL_PATH,
         convertedModelPath: null,
         modelFormat: "safetensors",
         runnerConfig: {
-          ...redcraftRunnerConfig("qwen-image-edit-multi-identity", "redcraft-multi-identity", 7),
+          ...qwen21ImageRunnerConfig("qwen-image-edit-multi-identity", "redcraft-multi-identity", 8),
           capabilities: {
             textToImage: false,
             stableSeed: true,
@@ -1312,8 +1367,8 @@ async function seedAdminControlPlane() {
         defaultWidth: 832,
         defaultHeight: 1216,
         allowedOrientations: ["4:5", "16:9"],
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         costMultiplier: 1.4,
@@ -1328,7 +1383,7 @@ async function seedAdminControlPlane() {
           status: "not_run",
           source: "seed_configuration_state",
           notes:
-            "RedCraft / FineView preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
+            "Qwen 2.1 Omni preserves the distinct semantic reference slots. Seed configuration is not live qualification evidence.",
         },
         publishedAt: new Date("2026-10-23T00:00:00.000Z"),
       },

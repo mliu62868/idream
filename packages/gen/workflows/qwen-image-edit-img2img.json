@@ -4,9 +4,9 @@
   "backendKind": "comfyui",
   "comfyWorkflow": {
     "id": "5d0c981b-76fa-471d-b487-67d83c7c798f",
-    "name": "iDream · RedCraft / FineView · Image Edit"
+    "name": "iDream · Qwen-Image 2.1 Uncensored Omni · Image Edit"
   },
-  "version": 6,
+  "version": 7,
   "negativePromptMode": "positive_instruction",
   "capabilities": [
     "img2img",
@@ -38,7 +38,7 @@
     "1": {
       "class_type": "UNETLoader",
       "inputs": {
-        "unet_name": "fineview_qw21_turbo_fixed_int8.safetensors",
+        "unet_name": "chatrlabs_omni_qw21_step90000_int8_convrot.safetensors",
         "weight_dtype": "default"
       }
     },
@@ -62,9 +62,9 @@
           2
         ],
         "seed": 0,
-        "steps": 6,
+        "steps": 8,
         "cfg": 1,
-        "sampler_name": "er_sde",
+        "sampler_name": "euler",
         "scheduler": "simple",
         "denoise": 1
       }
@@ -143,7 +143,7 @@
           "10",
           0
         ],
-        "filename_prefix": "idream_redcraft_img2img"
+        "filename_prefix": "idream_omni_img2img"
       }
     },
     "1:cache": {
@@ -180,18 +180,22 @@
         "model": [
           "1",
           0
-        ]
+        ],
+        "lora_name": "chatrlabs-omni-turbo-8step-fp32.safetensors",
+        "lora_strength": 1.0
       }
     },
     "1:shift": {
-      "class_type": "ModelSamplingAuraFlow",
+      "class_type": "ModelSamplingFlux",
       "inputs": {
         "model": [
           "1:cache",
           0
         ],
-        "shift": 1.31,
-        "sampling": "flow"
+        "max_shift": 0.6935483870967742,
+        "base_shift": 0.5,
+        "width": 1024,
+        "height": 1024
       }
     }
   },
@@ -255,7 +259,7 @@
     {
       "key": "steps",
       "type": "int",
-      "default": 6,
+      "default": 8,
       "target": {
         "nodeId": "2",
         "field": "steps"

@@ -9,7 +9,7 @@ from types import MethodType
 import torch
 from comfy_api.latest import io
 from comfy_extras.nodes_qwen import TextEncodeQwenImage21
-from .turbo import IDreamQwen21TurboLora, IDreamQwen21TurboSigmas
+from .turbo import IDreamQwen21Adapter, IDreamQwen21TurboLora, IDreamQwen21TurboSigmas
 from .resident import IDreamQwen21ResidentWeights
 
 logger = logging.getLogger(__name__)
@@ -122,6 +122,7 @@ NODE_CLASS_MAPPINGS = {
     "IDreamQwen21VAELoader": IDreamQwen21VAELoader,
     "IDreamQwen21TextEncode": IDreamQwen21TextEncode,
     "IDreamQwen21TurboLora": IDreamQwen21TurboLora,
+    "IDreamQwen21Adapter": IDreamQwen21Adapter,
     "IDreamQwen21TurboSigmas": IDreamQwen21TurboSigmas,
     "IDreamQwen21ResidentWeights": IDreamQwen21ResidentWeights,
 }

@@ -54,13 +54,13 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     "qwen-image-edit-img2img",
     "qwen-image-edit-multi-reference",
     "qwen-image-edit-multi-identity",
-  ])("shares the same FineView model, encoder and VAE in %s", async (key) => {
+  ])("shares the same Omni model, Turbo LoRA, encoder and VAE in %s", async (key) => {
     const descriptors = await loadWorkflowDescriptors(WORKFLOWS_DIR);
     const workflow = descriptors.find((descriptor) => descriptor.workflowKey === key);
     if (!workflow || workflow.backendKind !== "comfyui") throw new Error(`missing ${key}`);
     const nodes = Object.values(workflow.apiPrompt);
     expect(nodes.filter((node) => node.class_type === "UNETLoader")).toEqual([
-      { class_type: "UNETLoader", inputs: { unet_name: "fineview_qw21_turbo_fixed_int8.safetensors", weight_dtype: "default" } },
+      { class_type: "UNETLoader", inputs: { unet_name: "chatrlabs_omni_qw21_step90000_int8_convrot.safetensors", weight_dtype: "default" } },
     ]);
     expect(nodes.filter((node) => node.class_type === "IDreamFreshCLIPLoader")).toEqual([
       { class_type: "IDreamFreshCLIPLoader", inputs: { clip_name: "qwen3vl_8b_int8_convrot.safetensors", type: "qwen_image", device: "mps" } },
@@ -68,7 +68,11 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     expect(nodes.filter((node) => node.class_type === "IDreamQwen21VAELoader")).toEqual([
       { class_type: "IDreamQwen21VAELoader", inputs: { vae_name: "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors" } },
     ]);
-    expect(nodes.some((node) => /Lora|TurboSigmas|SamplerCustomAdvanced/.test(node.class_type))).toBe(false);
+    // The Turbo LoRA is merged into the resident BF16 weights, not a separate loader.
+    expect(nodes.filter((node) => node.class_type === "IDreamQwen21ResidentWeights")).toEqual([
+      { class_type: "IDreamQwen21ResidentWeights", inputs: { model: ["1", 0], lora_name: "chatrlabs-omni-turbo-8step-fp32.safetensors", lora_strength: 1 } },
+    ]);
+    expect(nodes.some((node) => /Lora|Adapter|TurboSigmas|SamplerCustomAdvanced/.test(node.class_type))).toBe(false);
     expectConnectedGraph(workflow.apiPrompt);
   });
 
@@ -76,22 +80,22 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     ["qwen-image-edit-img2img", ["3", 2]],
     ["qwen-image-edit-multi-reference", ["3", 2]],
     ["qwen-image-edit-multi-identity", ["9", 0]],
-  ])("uses the resident six-step FineView recipe while preserving the latent contract in %s", async (key, latent) => {
+  ])("uses the resident eight-step Omni Turbo recipe while preserving the latent contract in %s", async (key, latent) => {
     const descriptors = await loadWorkflowDescriptors(WORKFLOWS_DIR);
     const workflow = descriptors.find((descriptor) => descriptor.workflowKey === key);
     if (!workflow || workflow.backendKind !== "comfyui") throw new Error(`missing ${key}`);
     const references = Object.fromEntries(workflow.inputs.filter((slot) => slot.type === "image").map((slot) => [slot.key, `${slot.key}.png`]));
     const graph = bindComfySlots(workflow, { prompt: "change shirt", width: 512, height: 640, seed: 4115733296, ...references });
     expect(graph["3"]).toMatchObject({ class_type: "IDreamQwen21TextEncode", inputs: { cfg: 1 } });
-    expect(graph["1:resident"]).toEqual({ class_type: "IDreamQwen21ResidentWeights", inputs: { model: ["1", 0] } });
+    expect(graph["1:resident"]).toEqual({ class_type: "IDreamQwen21ResidentWeights", inputs: { model: ["1", 0], lora_name: "chatrlabs-omni-turbo-8step-fp32.safetensors", lora_strength: 1 } });
     expect(graph["1:cache"]).toMatchObject({ class_type: "QwenImage21Cache", inputs: { model: ["1:resident", 0] } });
-    expect(graph["1:shift"]).toEqual({ class_type: "ModelSamplingAuraFlow", inputs: { model: ["1:cache", 0], shift: 1.31, sampling: "flow" } });
+    expect(graph["1:shift"]).toEqual({ class_type: "ModelSamplingFlux", inputs: { model: ["1:cache", 0], max_shift: 0.6935483870967742, base_shift: 0.5, width: 1024, height: 1024 } });
     expect(graph["2"]).toEqual({ class_type: "KSampler", inputs: {
       model: ["1:shift", 0], positive: ["900:0", 0], negative: ["3", 1], latent_image: latent,
-      seed: 4115733296, steps: 6, cfg: 1, sampler_name: "er_sde", scheduler: "simple", denoise: 1,
+      seed: 4115733296, steps: 8, cfg: 1, sampler_name: "euler", scheduler: "simple", denoise: 1,
     } });
     expect(Object.values(graph).filter((node) => ["KSampler", "SamplerCustomAdvanced"].includes(node.class_type))).toHaveLength(1);
-    expect(workflow.inputs.find((slot) => slot.key === "steps")?.default).toBe(6);
+    expect(workflow.inputs.find((slot) => slot.key === "steps")?.default).toBe(8);
     expect(graph["900:0"]?.inputs).toEqual({ passthrough: ["3", 0], after: ["3", 1], release: ["4", 0] });
     expect(graph["9"]?.inputs).toMatchObject({ width: 512, height: 640 });
     expect(graph["10"]?.inputs).toEqual({ samples: ["2", 0], vae: ["5", 0] });
@@ -99,35 +103,57 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     expectConnectedGraph(graph);
   });
 
-  it("serves RedCraft text-to-image and one reference with the measured six-step default recipe", async () => {
+  it("serves Omni text-to-image and one reference with the measured eight-step Turbo default recipe", async () => {
     const descriptors = await loadWorkflowDescriptors(WORKFLOWS_DIR);
     const workflow = descriptors.find((d) => d.workflowKey === "redcraft-qw21t");
-    if (!workflow || workflow.backendKind !== "comfyui") throw new Error("missing RedCraft workflow");
+    if (!workflow || workflow.backendKind !== "comfyui") throw new Error("missing default Qwen workflow");
     expect(workflowRunsWithoutReferences(workflow)).toBe(true);
-    expect(workflow.version).toBe(3);
-    expect(workflow.inputs.find((slot) => slot.key === "steps")?.default).toBe(6);
+    expect(workflow.version).toBe(4);
+    expect(workflow.inputs.find((slot) => slot.key === "steps")?.default).toBe(8);
     expect(workflow.identity.maxReferences).toBe(1);
     const referenceCases: Record<string, string>[] = [{}, { source_image: "adult-portrait.png" }];
     for (const references of referenceCases) {
       const graph = bindComfySlots(workflow, { prompt: "a blue jacket", seed: 123, width: 832, height: 1024, ...references });
-      expect(graph["1"]?.inputs.unet_name).toBe("fineview_qw21_turbo_fixed_int8.safetensors");
-      expect(graph["1:resident"]).toMatchObject({ class_type: "IDreamQwen21ResidentWeights", inputs: { model: ["1", 0] } });
+      expect(graph["1"]?.inputs.unet_name).toBe("chatrlabs_omni_qw21_step90000_int8_convrot.safetensors");
+      expect(graph["1:resident"]).toEqual({ class_type: "IDreamQwen21ResidentWeights", inputs: { model: ["1", 0], lora_name: "chatrlabs-omni-turbo-8step-fp32.safetensors", lora_strength: 1 } });
       expect(graph["4"]?.inputs.model).toEqual(["1:resident", 0]);
       expect(graph["3"]?.inputs.vae_name).toBe("texture_fix_vae_for_qwen_image_2.1_bf16.safetensors");
       expect(graph["2"]?.inputs.device).toBe("mps");
-      expect(graph["4:shift"]).toMatchObject({ class_type: "ModelSamplingAuraFlow", inputs: { model: ["4", 0], shift: 1.31, sampling: "flow" } });
+      expect(graph["4:shift"]).toEqual({ class_type: "ModelSamplingFlux", inputs: { model: ["4", 0], max_shift: 0.6935483870967742, base_shift: 0.5, width: 1024, height: 1024 } });
       expect(graph["7"]).toEqual({ class_type: "KSampler", inputs: {
         model: ["4:shift", 0], positive: ["900:0", 0], negative: ["5", 1],
-        latent_image: ["6", 0], seed: 123, steps: 6, cfg: 1,
-        sampler_name: "er_sde", scheduler: "simple", denoise: 1,
+        latent_image: ["6", 0], seed: 123, steps: 8, cfg: 1,
+        sampler_name: "euler", scheduler: "simple", denoise: 1,
       } });
       expect(Object.values(graph).filter((node) => ["KSampler", "SamplerCustomAdvanced"].includes(node.class_type))).toHaveLength(1);
       expect(Object.values(graph).some((node) => node.class_type === "IDreamQwen21TurboSigmas")).toBe(false);
-      expect(Object.values(graph).some((node) => /Lora/.test(node.class_type))).toBe(false);
+      expect(Object.values(graph).some((node) => /Lora|Adapter/.test(node.class_type))).toBe(false);
       // Optional input removal must not leave a required resize node or dangling link.
       expect(graph["5"]?.inputs["images.image_1"]).toEqual("source_image" in references ? ["10", 0] : undefined);
       expectConnectedGraph(graph);
     }
+  });
+
+  it("serves the text-only Omni fast preview with the merged four-step Turbo LoRA", async () => {
+    const descriptors = await loadWorkflowDescriptors(WORKFLOWS_DIR);
+    const workflow = descriptors.find((d) => d.workflowKey === "omni-qw21-turbo4");
+    const standard = descriptors.find((d) => d.workflowKey === "redcraft-qw21t");
+    if (!workflow || workflow.backendKind !== "comfyui" || standard?.backendKind !== "comfyui") throw new Error("missing Qwen workflows");
+    expect(workflow.modelId).toBe("omni-qw21-turbo4");
+    expect(workflow.version).toBe(1);
+    expect(workflow.capabilities).toEqual(["textToImage", "stableSeed"]);
+    expect(workflow.identity).toMatchObject({ mode: "none", maxReferences: 0 });
+    expect(workflow.inputs.some((slot) => slot.type === "image")).toBe(false);
+    expect(workflow.inputs.find((slot) => slot.key === "steps")?.default).toBe(4);
+    const graph = bindComfySlots(workflow, { prompt: "a blue jacket", seed: 123, width: 832, height: 1024 });
+    expect(graph["1:resident"]).toEqual({ class_type: "IDreamQwen21ResidentWeights", inputs: { model: ["1", 0], lora_name: "chatrlabs-omni-turbo-4step-fp32.safetensors", lora_strength: 1 } });
+    expect(graph["7"]?.inputs.steps).toBe(4);
+    expect(graph["5"]?.inputs["images.image_1"]).toBeUndefined();
+    expectConnectedGraph(graph);
+    // Only the LoRA, step count and output prefix differ from the standard text route.
+    const standardGraph = bindComfySlots(standard, { prompt: "a blue jacket", seed: 123, width: 832, height: 1024 });
+    const differing = Object.keys(standardGraph).filter((id) => JSON.stringify(standardGraph[id]) !== JSON.stringify(graph[id]));
+    expect(differing.sort()).toEqual(["1:resident", "7", "9"]);
   });
 
   it("loads the qwen-image-edit img2img descriptor and validates it against the schema", async () => {
@@ -135,7 +161,7 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     const qwenEdit = descriptors.find((d) => d.workflowKey === "qwen-image-edit-img2img");
     expect(qwenEdit).toBeDefined();
     expect(() => workflowDescriptorSchema.parse(qwenEdit)).not.toThrow();
-    expect(qwenEdit).toMatchObject({ modelId: "redcraft-image-edit", version: 6 });
+    expect(qwenEdit).toMatchObject({ modelId: "redcraft-image-edit", version: 7 });
     expect(qwenEdit?.negativePromptMode).toBe("positive_instruction");
     if (!qwenEdit || qwenEdit.backendKind !== "comfyui") {
       throw new Error("expected Qwen image edit ComfyUI descriptor");
@@ -174,7 +200,7 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     expect(() => workflowDescriptorSchema.parse(multiIdentity)).not.toThrow();
     expect(multiIdentity).toMatchObject({
       modelId: "redcraft-multi-identity",
-      version: 7,
+      version: 8,
       identity: {
         mode: "multi_identity",
         maxReferences: 2,
@@ -217,7 +243,7 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     );
     expect(identityAndSource).toMatchObject({
       modelId: "redcraft-multi-reference",
-      version: 8,
+      version: 9,
       identity: {
         mode: "multi_reference",
         maxReferences: 2,

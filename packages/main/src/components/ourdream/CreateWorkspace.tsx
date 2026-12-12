@@ -1677,18 +1677,32 @@ function CreateWizard({ editCharacterId, draftId }: { editCharacterId: string; d
                 </Field>
                 <div className="grid gap-3 md:grid-cols-2">
                   {CREATE_SOUL_DETAIL_FIELDS.map(({ label, suggestions }, index) => (
-                    <Field key={label} label={label} hint="Choose a suggestion or write your own.">
-                      <input
-                        className={FIELD_TEXT_INPUT_CLASS}
-                        list={`create-soul-${index}-options`}
-                        maxLength={1000}
-                        onChange={(event) => updateGuidedSoul(label, event.target.value)}
-                        placeholder={suggestions[0] ? `e.g. ${suggestions[0]}` : undefined}
-                        value={readSoulDetail(state.detailsMarkdown, label)}
-                      />
-                      <datalist id={`create-soul-${index}-options`}>
-                        {suggestions.map((suggestion) => <option key={suggestion} value={suggestion} />)}
-                      </datalist>
+                    <Field key={label} label={label} hint={suggestions.length > 0 ? "Choose a suggestion or write your own." : "Lines they would actually say, one per line, in their own words."}>
+                      {suggestions.length === 0 ? (
+                        // A one-line input would drop the line breaks between
+                        // examples the first time the field is edited.
+                        <textarea
+                          className={`${FIELD_TEXT_INPUT_CLASS} min-h-24`}
+                          maxLength={1000}
+                          onChange={(event) => updateGuidedSoul(label, event.target.value)}
+                          placeholder={"- You have two options: this record or silence.\n- Okay. Sit. Talk, or I put a record on."}
+                          value={readSoulDetail(state.detailsMarkdown, label)}
+                        />
+                      ) : (
+                        <input
+                          className={FIELD_TEXT_INPUT_CLASS}
+                          list={`create-soul-${index}-options`}
+                          maxLength={1000}
+                          onChange={(event) => updateGuidedSoul(label, event.target.value)}
+                          placeholder={suggestions[0] ? `e.g. ${suggestions[0]}` : undefined}
+                          value={readSoulDetail(state.detailsMarkdown, label)}
+                        />
+                      )}
+                      {suggestions.length > 0 ? (
+                        <datalist id={`create-soul-${index}-options`}>
+                          {suggestions.map((suggestion) => <option key={suggestion} value={suggestion} />)}
+                        </datalist>
+                      ) : null}
                     </Field>
                   ))}
                 </div>
@@ -1747,7 +1761,7 @@ function CreateWizard({ editCharacterId, draftId }: { editCharacterId: string; d
                 <Field
                   error={shownFieldErrors.get("create-field-details")}
                   fieldId="create-field-details"
-                  hint="Guided fields above update this same text. Add background, speech style, custom details, scenarios, or dialogue examples here."
+                  hint="Guided fields above update this same text. Specific details make a character distinct: their life, what they want, how they react, and lines they would say."
                   label="Additional details (optional)"
                 >
                   <textarea
@@ -1757,7 +1771,7 @@ function CreateWizard({ editCharacterId, draftId }: { editCharacterId: string; d
                     className="mt-3 min-h-56 w-full rounded-[12px] border border-white/10 bg-[rgb(13,13,13)] p-4 font-mono text-[13px] font-medium leading-6 text-white outline-none"
                     maxLength={24000}
                     onChange={(event) => setSoulField("detailsMarkdown", event.target.value)}
-                    placeholder={"## Personality and voice\nWarm, teasing, concise, emotionally attentive.\n\n## Background\nHow you met and what shaped this character."}
+                    placeholder={"## Who she is\nRuns a laundromat night desk, writes bad poetry on lost receipts, has a rat named Baudelaire.\n\n## How she reacts\n- Teased: grades your joke out of ten.\n- You are sad: drops the act and sits close."}
                     value={state.detailsMarkdown}
                   />
                 </Field>

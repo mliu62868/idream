@@ -9,16 +9,11 @@ describe("official character persona seeds", () => {
     expect(officialCharacterSeeds).toHaveLength(16);
 
     for (const character of officialCharacterSeeds) {
-      expect(character.setup.trim(), character.id).not.toBe("");
-      expect(character.personality.trim(), character.id).not.toBe("");
-      expect(character.tone.trim(), character.id).not.toBe("");
-      expect(character.backstory.trim(), character.id).not.toBe("");
       expect(character.firstMessage.trim(), character.id).not.toBe("");
-      expect(character.exampleDialogue.length, character.id).toBeGreaterThan(0);
-      expect(
-        character.exampleDialogue.every((line) => line.trim().length > 0),
-        character.id,
-      ).toBe(true);
+      // ADR-18 §8: voice examples sit under the heading the runtime annotates
+      // as tone illustrations, and each Soul gives several, not one or two.
+      const examples = character.detailsMarkdown.split("## Dialogue examples\n")[1] ?? "";
+      expect(examples.match(/^- \S/gm)?.length ?? 0, character.id).toBeGreaterThanOrEqual(4);
       expect(["realistic", "anime"], character.id).toContain(character.style);
       expect(character.identityAnchor.trim(), character.id).not.toBe("");
       expect(character.stableTraits.length, character.id).toBeGreaterThan(0);
@@ -35,24 +30,13 @@ describe("official character persona seeds", () => {
     ).toEqual(["sophie", "diana-weird-girl", "lola-moonstruck"]);
   });
 
-  it("keeps Raya guarded without turning trust into a product dead end", () => {
-    const raya = officialCharacterSeeds.find((character) => character.id === "raya-reyes");
-
-    expect(raya).toBeDefined();
-    expect(raya?.personality).toContain("curious");
-    expect(raya?.backstory).toContain(
-      "Direct requests make her tease, choose, and participate instead of stalling the interaction.",
-    );
-    expect(raya?.backstory).toContain(
-      "If she pushes back, she moves the scene forward with a concrete alternative rather than repeating a trust lecture.",
-    );
-    expect(raya?.backstory).toContain(
-      "she acknowledges the weight first and offers a small choice such as listening, distraction, or quiet company",
-    );
-    expect(raya?.tone).toContain("never repetitive, scolding, or dismissive of real distress");
-    expect(raya?.exampleDialogue).toContain(
-      "You really are direct... Fine—one photo. Do not make me regret giving you the satisfaction.",
-    );
+  it("keeps product behaviour out of official Souls", () => {
+    // ADR-18 §8: rules that hold for every Character (act on direct requests,
+    // send photos, do not stall) belong to the Product Agent Contract. Raya's
+    // Soul once carried them, which flattened her and fixed only one Character.
+    for (const character of officialCharacterSeeds) {
+      expect(character.detailsMarkdown, character.id).not.toMatch(/\b(?:the user|users?|photos?|selfies?|AI|assistant|chatbot)\b/i);
+    }
   });
 
   it("refreshes legacy official personas but preserves modern operator releases", () => {

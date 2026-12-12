@@ -1,6 +1,6 @@
 import type { IgrepWake } from "./igrep";
 
-/** Relationship scope of a cached profile; purge and promotion select by it. */
+/** Relationship scope of a cached wake result; purge and promotion select by it. */
 export interface WakeCacheScope {
   userId: string;
   characterId: string;
@@ -15,12 +15,12 @@ interface Entry extends WakeCacheScope {
 }
 
 /**
- * SPEC: `mem wake` reads only the resident profile of the immutable canonical
- * version an attempt copied (reproject rebuilds dialogue views, never the
- * profile). Its validated result is therefore a function of that version's
+ * SPEC: `mem wake` reads only the resident Forget block of the immutable
+ * canonical version an attempt copied (reproject rebuilds dialogue views, never
+ * FORGET.md). Its validated result is therefore a function of that version's
  * realpath, and a hit skips one igrep subprocess before the first token.
  *
- * INVARIANT (privacy): no profile text outlives a relationship/user purge,
+ * INVARIANT (privacy): no resident text outlives a relationship/user purge,
  * account erasure or rebuild promotion. Those paths call `invalidate`, which
  * drops matching entries and advances an epoch; a lookup taken before the
  * invalidation cannot store its (possibly superseded) result afterwards.

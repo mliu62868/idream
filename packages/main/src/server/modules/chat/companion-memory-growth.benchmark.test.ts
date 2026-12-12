@@ -181,7 +181,7 @@ describe.skipIf(!enabled)("Main to Chat memory growth benchmark", () => {
         const workspace = options.args[options.args.indexOf("--workspace") + 1];
         if (!workspace) throw new Error("Benchmark maintenance omitted its workspace");
         const status = await probe.status(workspace);
-        return { schema:"igrep.mem/1",provider:"igrep",action:"maintain",outcome:"deferred",reason:"benchmark_only",pendingRows:status.pendingProfileRows, benchmarkOnly: "maintenance scheduling seam; no model executed" };
+        return { schema:"igrep.mem/3",provider:"igrep",action:"maintain",outcome:"deferred",reason:"benchmark_only",pendingRows:status.pendingRows, benchmarkOnly: "maintenance scheduling seam; no model executed" };
       }
       if (operation === "mem maintain" && ++maintenanceCalls > 1) throw new Error("Live maintenance budget exceeded");
       const value = await runJsonCommand({ ...options, ...(live ? { signal: liveAbort.signal } : {}),
@@ -289,29 +289,29 @@ describe.skipIf(!enabled)("Main to Chat memory growth benchmark", () => {
         expect(active.messages).toBe(messages + (phase === "incremental" ? 2 : 0));
         const status = memoryStatuses.at(-1);
         if (!status) throw new Error("The memory builder did not report its actual status");
-        if (typeof status.pendingProfileRows !== "number" || typeof status.processedProfileRows !== "number") {
+        if (typeof status.pendingRows !== "number" || typeof status.processedRows !== "number") {
           throw new Error("The memory builder status omitted its canonical row counters");
         }
-        expect(status.pendingProfileRows + status.processedProfileRows).toBe(active.messages);
+        expect(status.pendingRows + status.processedRows).toBe(active.messages);
         expect(status.dialogueFiles).toBe(sessionIds.length);
-        active.profileMaintenanceVerified = status.lastMaintainAt !== null && status.processedProfileRows > 0;
+        active.maintenanceVerified = status.lastMaintainAt !== null && status.processedRows > 0;
         if (realMaintenance) {
           // The probe value above is the real CLI status, before the synthetic
           // completion witness used only for intercepted maintenance passes.
           expect(status.lastMaintainAt).not.toBeNull();
-          expect(status.processedProfileRows).toBeGreaterThan(0);
+          expect(status.processedRows).toBeGreaterThan(0);
         }
         if (phase === "incremental") {
           if (!priorStatus) throw new Error("Incremental projection has no measured bootstrap status");
-          if (typeof priorStatus.pendingProfileRows !== "number" || typeof priorStatus.processedProfileRows !== "number") {
+          if (typeof priorStatus.pendingRows !== "number" || typeof priorStatus.processedRows !== "number") {
             throw new Error("Bootstrap status omitted its canonical row counters");
           }
           // igrep 0.1.150 reports parsed rows as newEvents. A copied workspace
           // and rewritten transcript change file witnesses, so ingest safely
           // replays the complete prefix; status proves the logical delta.
-          expect(status.pendingProfileRows + status.processedProfileRows
-            - priorStatus.pendingProfileRows - priorStatus.processedProfileRows).toBe(2);
-          expect(status.processedProfileRows).toBe(priorStatus.processedProfileRows);
+          expect(status.pendingRows + status.processedRows
+            - priorStatus.pendingRows - priorStatus.processedRows).toBe(2);
+          expect(status.processedRows).toBe(priorStatus.processedRows);
           expect(status.dialogueFiles).toBe(priorStatus.dialogueFiles);
           expect(status.lastMaintainAt).toBe(priorStatus.lastMaintainAt);
         }
@@ -323,7 +323,7 @@ describe.skipIf(!enabled)("Main to Chat memory growth benchmark", () => {
             const reproject = await timed(() => reprojectIgrepMemory(cli, prepared.value.path, undefined, run));
             const wake = await timed(() => observeIgrepWake(cli, prepared.value.path, undefined, run));
             return { prepareMs: prepared.ms, reprojectMs: reproject.ms, wakeMs: wake.ms,
-              wakeOutcome: wake.value.outcome, residentProfileChars: wake.value.profile.length,
+              wakeOutcome: wake.value.outcome, residentChars: wake.value.resident.length,
               copyReprojectWakeMs: round(performance.now() - started),
               recall: { measured: false, reason: live ? "bounded recall is measured by the representative attempt" : "non-live mode forbids model and embedding requests" } };
           } finally { await prepared.value.discard(); }
@@ -345,16 +345,17 @@ describe.skipIf(!enabled)("Main to Chat memory growth benchmark", () => {
             const expectedPassage = messages === 100
               ? "I keep my copper notebook by the cafe window. My favorite drink is jasmine tea."
               : "I keep it beside the cafe window.";
-            expect(wake.value.outcome).toBe("hit");
-            expect(wake.value.profile).toMatch(/copper notebook|jasmine tea/iu);
+            // igrep 0.1.172 has no profile lane: facts are recalled from
+            // dialogue, and resident memory holds only Forget tombstones.
+            expect(wake.value).toEqual({ outcome: "empty", resultCount: 0, resident: "" });
             expect(dialogueHits.some(hit => hit.snippet.includes(expectedPassage))).toBe(true);
             active.recall = { ms: recalled.ms, outcome: recalled.value.outcome, results: recalled.value.resultCount,
               dialogueResults: dialogueHits.length,
               originalPassageHits: dialogueHits.filter(hit => hit.snippet.includes(expectedPassage)).length };
             active.representativeAttempt = { query, prepareMs: attempt.ms, reprojectMs: reproject.ms,
-              wakeMs: wake.ms, wakeOutcome: wake.value.outcome, residentProfileChars: wake.value.profile.length,
+              wakeMs: wake.ms, wakeOutcome: wake.value.outcome, residentChars: wake.value.resident.length,
               parallelWakeRecallMs: reads.ms, memoryPreflightMs: round(performance.now() - started),
-              profileMaintenanceVerified: active.profileMaintenanceVerified, recallMeasured: true };
+              maintenanceVerified: active.maintenanceVerified, recallMeasured: true };
           } finally { await attempt.value.discard(); }
         }
       }

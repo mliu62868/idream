@@ -102,11 +102,11 @@ reinstall with the venv python: `pip install -r <node dir>/requirements.txt`.
 
 ### Qwen image routes
 
-All active image-generation profiles use one RedCraft / FineView checkpoint.
-The input contracts remain separate: `redcraft-qw21t@3` handles text and an
-optional reference, `qwen-image-edit-img2img@6` handles one source,
-`qwen-image-edit-multi-identity@7` handles identity plus identity/look, and
-`qwen-image-edit-multi-reference@8` handles identity plus source. Their model
+All active image-generation profiles use one Qwen 2.1 Uncensored Omni checkpoint.
+The input contracts remain separate: `redcraft-qw21t@4` handles text and an
+optional reference, `qwen-image-edit-img2img@7` handles one source,
+`qwen-image-edit-multi-identity@8` handles identity plus identity/look, and
+`qwen-image-edit-multi-reference@9` handles identity plus source. Their model
 route IDs are `redcraft-qw21t`, `redcraft-image-edit`, `redcraft-multi-identity`
 and `redcraft-multi-reference`; these identify workflows, not different weights.
 Profiles must pin the matching descriptor key and version.
@@ -166,37 +166,49 @@ GEN_IMAGE_PROVIDER=backend \
 
 ### Running the backend smoke
 
-All four image graphs use the same FineView INT8 diffusion checkpoint,
-ConvRot INT8 Qwen3-VL encoder on MPS and TextureFix BF16 VAE. Their fixed recipe
-is six steps, `er_sde/simple`, CFG 1 and AuraFlow shift 1.31, without a LoRA.
+All four image graphs use the same Qwen-Image-2.1-Uncensored-Omni INT8 ConvRot
+checkpoint with its eight-step Turbo LoRA merged at load, the ConvRot INT8
+Qwen3-VL encoder on MPS and the TextureFix BF16 VAE. Their fixed recipe is eight
+steps, `euler/simple`, CFG 1 and `ModelSamplingFlux` (max 0.6935, base 0.5 at the
+1024×1024 reference grid), the author's ComfyUI Turbo recipe.
 `IDreamQwen21VAELoader` retains the model-scoped `torch.cat` temporal-padding
 correction for MPS reference latents. Source-image and identity-reference slots
 retain their distinct roles and ordering; references are never silently dropped.
 
-### Default RedCraft / FineView QW21 Fixed
+### Default Qwen 2.1 Uncensored Omni
 
-`profile_image_default_v1` provides text-to-image, single-reference Character
-generation and source-only edits. Its batch limit is four, preserving capacity
-from the retired Premium image option. The Premium and duplicate
-`image-redcraft-qw21t` choices are archived. Multi-reference and explicit edit
-profiles use the same physical model with their existing pricing and access
-policy. The default canvas remains 832×1024.
+Product decision 2026-12-12: Omni replaces RedCraft 3.0 / FineView QW21 Fixed on
+every Qwen 2.1 image route. The route keys (`profile_image_default_v1`,
+`redcraft-qw21t`, `redcraft-image-edit`, `redcraft-multi-reference`,
+`redcraft-multi-identity` and the `qwen-image-edit-*` workflow keys) are
+unchanged so historical Jobs keep resolving; only weights, recipe and workflow
+pins changed (redcraft-qw21t v4, img2img v7, multi-identity v8, multi-reference
+v9). `profile_image_default_v1` provides text-to-image, single-reference
+Character generation and source-only edits with a batch limit of four; the edit
+and identity profiles keep their pricing and access policy. The default canvas
+remains 832×1024.
 
 Fresh databases use seed; existing databases publish immutable new versions with
-[`2026-10-23-unify-redcraft-image-model.sql`](../../db/sql/2026-10-23-unify-redcraft-image-model.sql)
+[`2026-12-12-omni-default-image-model.sql`](../../db/sql/2026-12-12-omni-default-image-model.sql)
 after quiescing admission and workers through the repository PM2 wrapper. The
-cutover refuses pending affected jobs and conflicting configuration, and leaves
-historical Jobs, Attempts, delivered assets and ledger entries unchanged.
+cutover refuses pending Qwen image work and drifted RedCraft rows, archives the
+RedCraft rows and leaves historical Jobs, Attempts, delivered assets and ledger
+entries unchanged.
 
-This binds RedCraft model958009/version3407259/file3299030, the exact INT8
-asset already installed as `fineview_qw21_turbo_fixed_int8.safetensors`:
-SHA256 `712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f`.
-FineView and this RedCraft version publish the same bytes. It uses the
-TextureFix BF16 VAE, the existing ConvRot INT8 encoder on MPS, and
-`IDreamQwen21ResidentWeights` to materialize exact BF16 diffusion weights once.
+This binds civitai model3034876/version3448331/file3352482 (also published at
+`chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized`), installed as
+`diffusion_models/chatrlabs_omni_qw21_step90000_int8_convrot.safetensors`:
+SHA256 `90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e`, and
+`loras/chatrlabs-omni-turbo-8step-fp32.safetensors` from
+`chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1`:
+SHA256 `77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43`.
+`IDreamQwen21ResidentWeights` materializes the INT8 weights once as BF16 and
+merges the LoRA update (`B @ A`, FP32 sum then BF16) into the same tensors, so
+sampling has no adapter overhead. Comfy's `LoraLoaderModelOnly` cannot follow
+the resident node (its merge path requantizes). If memory is short and
+residency is skipped, the same LoRA is applied per step as an unmerged residual.
 Keep enough unified memory for the roughly 13.3 GiB resident diffusion model
-and its cached INT8 source, encoder, activations and VAE; this is not native
-INT8 Metal execution.
+and its cached INT8 source, encoder, activations and VAE.
 
 Resident Qwen graphs also keep one complete, lossless prefix KV entry across
 requests. Repeating the exact prompt/reference/geometry can reuse it with a
@@ -204,28 +216,36 @@ different seed; changed inputs, model options or weights invalidate it. A real
 model unload frees the entry. The measured 1 MP references add roughly 2.1 GiB
 of retained unified memory. First requests and new prompts do not receive this
 cache-hit benefit. See the [M4 optimization comparison](../../docs/research/REDCRAFT_M4_OPTIMIZATION_2026-10-16.md)
-for timings, pixel-exact controls and MPS memory-release evidence.
+for the residency and cache mechanics.
 
-The descriptor uses six-step `er_sde/simple`, AuraFlow shift 1.31, CFG1 and
-denoise 1, without an extra Viggle LoRA or second sampler. This is the measured
-six-step variant of the author's eight-step first pass. Workflow v3 and the
-new profile versions archive the earlier parameters without rewriting Jobs or
-Attempts; publication refuses pending affected Jobs.
-Preflight pins diffusion/encoder/VAE bytes and required runtime nodes. Smoke
-uses the descriptor's six-step default unless `--steps` is supplied:
+Preflight pins diffusion/LoRA/encoder/VAE bytes and required runtime nodes.
+Smoke uses the descriptor's eight-step default unless `--steps` is supplied:
 
 ```bash
-bun run --filter @idream/gen smoke:backend --model redcraft-qw21t --out /tmp/redcraft-text.png
-bun run --filter @idream/gen smoke:backend --model redcraft-qw21t --ref /absolute/path/adult-reference.png --ref-role identity_anchor --out /tmp/redcraft-edit.png
+bun run --filter @idream/gen smoke:backend --model redcraft-qw21t --out /tmp/omni-text.png
+bun run --filter @idream/gen smoke:backend --model redcraft-qw21t --ref /absolute/path/adult-reference.png --ref-role identity_anchor --out /tmp/omni-edit.png
 ```
 
-[Initial integration evidence](../../docs/research/REDCRAFT_QW21T_INTEGRATION_2026-10-16.md)
-records the historical eight-step recipe and comparison with REDQW21.
-The [six-versus-eight benchmark](../../docs/research/REDCRAFT_SIX_VS_EIGHT_2026-10-21.md)
-found a median 29.25% paired latency reduction with no clear visual regression
-in eight controlled pairs. The user selected RedCraft/FineView as default on
-2026-10-21. This does not establish superiority over REDQW21 for every use case;
-NSFW remains untested in that comparison.
+### Fast preview (four-step)
+
+`profile_image_fast_v1` runs `omni-qw21-turbo4@1`: the same checkpoint, encoder,
+VAE and recipe as the default text route with the four-step Turbo LoRA
+(`loras/chatrlabs-omni-turbo-4step-fp32.safetensors`, SHA256
+`9d46f2cfcf01d6980017b72e2ea11ab6ca937cd9495cb9185665e352fba543fc`) merged
+instead and four steps. It is text-to-image only, costs half the default
+(`costMultiplier` 0.5) and is `explicitOnly`: listed in the generator after the
+default, never picked by automatic, Character-bootstrap or recommended-route
+selection. It takes about half the default's time with visibly softer skin
+texture and lower contrast. Existing databases add it with
+[`2026-12-12-omni-fast-preview-profile.sql`](../../db/sql/2026-12-12-omni-fast-preview-profile.sql)
+after the Omni cutover. Switching between the two routes rebuilds the resident
+weights with the other LoRA (about 3 s); only one resident copy is kept.
+
+The [Omni versus RedCraft comparison](../../docs/research/OMNI_VS_REDCRAFT_NSFW_AB_2026-12-11.md)
+found clearly better adult anatomy, realism and prompt adherence with similar
+identity retention (8 pairs, single reviewer), and per-step parity once the LoRA
+is merged; the default costs about 15 s more per text-to-image (8 versus 6
+steps). Earlier RedCraft, REDQW21 and Viggle records remain historical evidence.
 
 The image PM2 definition pins Python from its Qwen21 installation;
 `bun run comfyui:restart` reloads that definition. Earlier REDQW21/Viggle
@@ -434,7 +454,7 @@ theirs, and nothing cleans that directory yet.
 
 **Checkpoint format:** use the exact format and bytes pinned by the selected
 workflow descriptor and checked by `preflight`. Current image routes pin the
-FineView INT8 checkpoint and materialize exact BF16 resident weights on MPS. For a route requiring FP8 runtime
+Omni INT8 ConvRot checkpoint and materialize BF16 resident weights (with the merged Turbo LoRA) on MPS. For a route requiring FP8 runtime
 handling, follow the MPS patch setup above. Do not convert or rename weights
 outside that artifact contract. For offline conversion, distinguish
 scaled FP8 (`weight * weight_scale`) from plain FP8; see the dated

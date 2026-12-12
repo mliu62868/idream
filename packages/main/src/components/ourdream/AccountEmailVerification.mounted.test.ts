@@ -106,7 +106,7 @@ describe("email verification and recovery UI", () => {
     expect(container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
   });
 
-  it("recovers by email, shows the rotated code only for the confirmed owner, and waits for saving before return", async () => {
+  it("recovers by email, shows the rotated code only for the confirmed owner, and returns only when the owner continues", async () => {
     const complete = vi.fn();
     const fetcher = vi.fn<Fetcher>(async (url) => {
       if (String(url) === "/api/v1/me") return ok({ user: { id: "owner-a" } });
@@ -120,9 +120,8 @@ describe("email verification and recovery UI", () => {
     await fill("Email verification code", "87654321"); await fill("New password", "New-private-password!"); await submit("New password");
     await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(container.textContent).toContain("replacement-private-code");
-    expect(button("Continue").disabled).toBe(true);
+    // The code stays on screen until the owner chooses to continue.
     expect(complete).not.toHaveBeenCalled();
-    await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     await click("Continue");
     expect(complete).toHaveBeenCalledOnce();
     const writes = fetcher.mock.calls.filter(([, init]) => init?.method === "POST");

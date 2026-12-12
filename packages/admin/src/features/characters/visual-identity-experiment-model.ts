@@ -101,7 +101,10 @@ export function modeLabel(mode: ExperimentMode) {
 
 export function generationModelLabel(modelId: string) {
   if (modelId === "redcraft-krea2-redmix3-fp8") return "RedCraft Krea2";
-  if (modelId.startsWith("redcraft")) return "RedCraft / FineView";
+  // The redcraft-* route keys serve the Qwen 2.1 Omni checkpoint since 2026-12-12
+  // (RedCraft / FineView before); per-run weights are pinned on the job.
+  if (modelId.startsWith("redcraft")) return "Qwen 2.1";
+  if (modelId === "omni-qw21-turbo4") return "Qwen 2.1 · Fast preview";
   if (modelId.startsWith("redqw21")) return "REDQW21";
   return modelId;
 }

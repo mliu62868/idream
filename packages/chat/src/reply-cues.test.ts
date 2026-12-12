@@ -73,7 +73,8 @@ function compiledDigest(userText: string, options?: { replyCues?: boolean }): st
 describe("reply cues", () => {
   // INVARIANT: consolidating the cues must not move a single prompt byte.
   // These digests were computed from the pre-consolidation compiler
-  // (b559da959) for the same fixture and samples.
+  // (b559da959) for the same fixture and samples, then recomputed only for
+  // Product Agent Contract changes (companion-product-29).
   it("keeps default compiled Turns byte-identical to the pre-consolidation compiler", () => {
     expect(SAMPLES.map(sample => compiledDigest(sample))).toEqual(GOLDEN_DIGESTS);
     expect(SAMPLES.map(sample => compiledDigest(sample, { replyCues: true }))).toEqual(GOLDEN_DIGESTS);
@@ -136,13 +137,13 @@ describe("reply cues", () => {
 });
 
 const GOLDEN_DIGESTS: string[] = [
-  "57d2e65e1a1006f966638ac9d95165eeefec9a885007c3c86277cfa9f0a009ac",
-  "56acd3f3c0ca91453bd937d820c6287938329fe79787c317791972abd5963048",
-  "ed2f469be268881799337b3ed49704e902a0faf417014bf9940f13250b2f3e10",
-  "bdce74339f2a3d3300ed0dfac4032107f7fd45b086f8fde29e61097f98a5268f",
-  "30e62050447cff2cc1cbeb20b3ace83aab9fa867c15f3ab1425a66670d7914ce",
-  "274ab6f57fa94a068bd3f7a0ee50fc1c95fa0cd18a6bb8aba4856b139b37d32d",
-  "a825570963c065adcac8877c412362cee079e37870408024ee884f44616d89ca",
-  "170e9b47cf8778869aa042f6c3df7f5058e2389d69b36d7a01ac4513c03d3d83",
-  "e4af7ac5210676b33d37cd638abb748daaa96d36e55e732ce8a4a273b056bb11",
+  "b0aed002030e90c5d6c2a581ab365af6da19b5a988edc347948328f4ccd1961d",
+  "a559c2299c18969890fc1e42ccfba755f9f7c7e478c720e254fa46ced87cbee6",
+  "06b908060c7d763cf6b9e5a98b3b62e16e0635fcdc8ae83c3c02b31404eca695",
+  "cbbf7e30b4f3ead34ae542bc9513041fcc4d4475afba5c82e54ae318765ad74f",
+  "0d0faa253ddc03df5e9d5c69ba554af2cbb70b6ad564b6d827dda0033dd32944",
+  "ceb67a75ae0a82166237995ad108460fafab51231c8a7f19b1496da15b18074f",
+  "3afabba0c17177d1587a01764c4ca0b1139d54c0a07c048c45966a9cbb792a07",
+  "8f829ec42a226032169593e61a5845d0ecb54c63b28867ea6350c16331daf94a",
+  "8e4a624041b22394b0b4f454dedff68e58ccdd81c3bd08011d5e38c634f6db38",
 ];

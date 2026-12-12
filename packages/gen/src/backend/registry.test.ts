@@ -267,7 +267,7 @@ describe("buildBackendRegistry", () => {
     expect(qwenPrompt["3"].inputs.negative_prompt).toBe("text, watermark, duplicate person");
     expect(qwenPrompt["2"]).toMatchObject({
       class_type: "KSampler",
-      inputs: { seed: 7, steps: 6, cfg: 1, sampler_name: "er_sde", scheduler: "simple" },
+      inputs: { seed: 7, steps: 8, cfg: 1, sampler_name: "euler", scheduler: "simple" },
     });
 
     const multiIdentity = registry.resolveForModel(

@@ -282,13 +282,13 @@ describe("seed data provenance", () => {
       {
         profileKey: "character-image-multi-identity",
         workflowKey: "qwen-image-edit-multi-identity",
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         version: 7,
         runnerConfig: expect.objectContaining({
-          workflowVersion: 7,
+          workflowVersion: 8,
           vaeTemporalPadding: "torch_cat",
           textEncoderPrecision: "int8_convrot",
           textEncoderDevice: "mps",
@@ -303,13 +303,13 @@ describe("seed data provenance", () => {
       {
         profileKey: "character-image-variation",
         workflowKey: "qwen-image-edit-multi-reference",
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         version: 9,
         runnerConfig: expect.objectContaining({
-          workflowVersion: 8,
+          workflowVersion: 9,
           vaeTemporalPadding: "torch_cat",
           textEncoderPrecision: "int8_convrot",
           textEncoderDevice: "mps",
@@ -325,13 +325,13 @@ describe("seed data provenance", () => {
       {
         profileKey: "chat-image-edit",
         workflowKey: "qwen-image-edit-img2img",
-        steps: 6,
-        sampler: "er_sde",
+        steps: 8,
+        sampler: "euler",
         scheduler: "simple",
         cfgScale: 1,
         version: 7,
         runnerConfig: expect.objectContaining({
-          workflowVersion: 6,
+          workflowVersion: 7,
           vaeTemporalPadding: "torch_cat",
           textEncoderPrecision: "int8_convrot",
           textEncoderDevice: "mps",
@@ -371,7 +371,7 @@ describe("seed data provenance", () => {
     ).toBe(true);
   });
 
-  it("retires executable Krea routes and preserves the single-identity profile contract on RedCraft / FineView", async () => {
+  it("retires executable Krea routes and preserves the single-identity profile contract on Qwen 2.1 Omni", async () => {
     const retiredActive = await prisma.generationModelProfile.count({
       where: {
         status: "active",
@@ -391,11 +391,11 @@ describe("seed data provenance", () => {
     expect(profile).toMatchObject({
       pipelineModel: "redcraft-image-edit",
       workflowKey: "qwen-image-edit-img2img",
-      sourceModelPath: expect.stringMatching(/fineview_qw21_turbo_fixed_int8\.safetensors$/),
+      sourceModelPath: expect.stringMatching(/chatrlabs_omni_qw21_step90000_int8_convrot\.safetensors$/),
       convertedModelPath: null,
-      steps: 6,
+      steps: 8,
       scheduler: "simple",
-      sampler: "er_sde",
+      sampler: "euler",
       version: 8,
       costMultiplier: 1.3,
       requiredEntitlement: null,
@@ -403,8 +403,8 @@ describe("seed data provenance", () => {
       rolloutPercent: 100,
       runnerConfig: {
         apiModelId: "redcraft-image-edit",
-        workflowVersion: 6,
-        precisionPolicy: "int8_exact_bf16_resident_mps",
+        workflowVersion: 7,
+        precisionPolicy: "int8_bf16_resident_mps_merged_lora",
         textEncoderPrecision: "int8_convrot",
         textEncoderDevice: "mps",
         publicSelection: { explicitOnly: true },
@@ -423,33 +423,53 @@ describe("seed data provenance", () => {
 
   it("seeds one image checkpoint, preserves task contracts and retires duplicate model choices", async () => {
     const profiles = await prisma.generationModelProfile.findMany({
-      where: { mode: "image", status: "active", runner: "comfyui", profileKey: { not: "image-enhance-2x" } },
+      where: { mode: "image", status: "active", runner: "comfyui", profileKey: { notIn: ["image-enhance-2x", "profile_image_fast_v1"] } },
     });
     expect(profiles).toHaveLength(5);
     expect(profiles.map(p => p.profileKey)).not.toEqual(expect.arrayContaining(["profile_image_premium_v1", "image-redcraft-qw21t"]));
     for (const profile of profiles) {
-      expect(profile.sourceModelPath).toMatch(/fineview_qw21_turbo_fixed_int8\.safetensors$/);
+      expect(profile.sourceModelPath).toMatch(/chatrlabs_omni_qw21_step90000_int8_convrot\.safetensors$/);
       expect(profile.convertedModelPath).toBeNull();
-      expect(profile).toMatchObject({ steps: 6, sampler: "er_sde", scheduler: "simple", cfgScale: 1 });
+      expect(profile).toMatchObject({ steps: 8, sampler: "euler", scheduler: "simple", cfgScale: 1 });
       expect(profile.runnerConfig).toMatchObject({
-        diffusionModelSha256: "712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f",
+        diffusionModelSha256: "90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e",
+        // The Turbo LoRA is merged at load; user LoRA selection stays unsupported.
+        turboLora: { sha256: "77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43", merged: true },
         textEncoderDevice: "mps", capabilities: { lora: false },
       });
-      expect(profile.runnerConfig).not.toHaveProperty("turboLora");
     }
     expect(profiles.find(p => p.profileKey === "profile_image_default_v1")).toMatchObject({
       pipelineModel: "redcraft-qw21t", workflowKey: "redcraft-qw21t", version: 8,
       costMultiplier: 1, requiredEntitlement: null, maxCount: 4,
-      runnerConfig: { workflowVersion: 3, publicSelection: { surface: "generator_image_edit" } },
+      runnerConfig: { workflowVersion: 4, publicSelection: { surface: "generator_image_edit" } },
     });
     expect(profiles.find(p => p.profileKey === "character-image-multi-identity")).toMatchObject({
       pipelineModel: "redcraft-multi-identity", costMultiplier: 1.4,
-      runnerConfig: { workflowVersion: 7, capabilities: { initImage: false } },
+      runnerConfig: { workflowVersion: 8, capabilities: { initImage: false } },
     });
     expect(profiles.find(p => p.profileKey === "character-image-variation")).toMatchObject({
       pipelineModel: "redcraft-multi-reference", costMultiplier: 1.5,
-      runnerConfig: { workflowVersion: 8, publicSelection: { surface: "generator_image_edit" } },
+      runnerConfig: { workflowVersion: 9, publicSelection: { surface: "generator_image_edit" } },
     });
+  });
+
+  it("seeds the explicit-only four-step fast preview on the same checkpoint", async () => {
+    const fast = await prisma.generationModelProfile.findMany({ where: { profileKey: "profile_image_fast_v1", status: "active" } });
+    expect(fast).toHaveLength(1);
+    expect(fast[0]).toMatchObject({
+      pipelineModel: "omni-qw21-turbo4", workflowKey: "omni-qw21-turbo4", version: 1,
+      steps: 4, sampler: "euler", scheduler: "simple", cfgScale: 1,
+      costMultiplier: 0.5, requiredEntitlement: null, maxCount: 4,
+      runnerConfig: {
+        workflowVersion: 1, apiModelId: "omni-qw21-turbo4",
+        diffusionModelSha256: "90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e",
+        turboLora: { sha256: "9d46f2cfcf01d6980017b72e2ea11ab6ca937cd9495cb9185665e352fba543fc", merged: true },
+        publicSelection: { explicitOnly: true },
+        capabilities: { textToImage: true, referenceImages: false, initImage: false, lora: false },
+      },
+    });
+    expect(fast[0]!.sourceModelPath).toMatch(/chatrlabs_omni_qw21_step90000_int8_convrot\.safetensors$/);
+    expect(String((fast[0]!.runnerConfig as { workflowPath: string }).workflowPath)).toMatch(/\/gen\/workflows\/omni-qw21-turbo4\.json$/);
   });
 
   it("archives the legacy LTX route and seeds RedGraft as the replacement", async () => {

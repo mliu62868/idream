@@ -103,12 +103,12 @@ type ProbeReport = {
 
 export const generationModelCandidateDefinitions: CandidateDefinition[] = [
   {
-    key: "redcraft_default",
+    key: "qwen21_omni_default",
     profileKey: "profile_image_default_v1",
     expectedRunner: "comfyui",
     expectedPipelineModel: "redcraft-qw21t",
     expectedWorkflowKey: "redcraft-qw21t",
-    expectedSourceSha256: "712b44d2a79b30ed1aa11f19fc4e2cd0f1f46a43dc3bde5d6fe2a07e36b68f0f",
+    expectedSourceSha256: "90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e",
     minSampleCount: 1,
     requireActive: true,
     requireConsistency: false,

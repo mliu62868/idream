@@ -25,7 +25,6 @@ import {
   igrepVersion,
 } from "./igrep.js";
 import { OpenAiCompatibleAdapter } from "./openai-adapter.js";
-import { llmProfileClaimVerifier } from "./profile-evidence.js";
 import {
   createReadinessProbe,
   probeWorkspaceRebuild,
@@ -84,7 +83,6 @@ function createRuntime(): AgentRuntime {
       cli,
       undefined,
       undefined,
-      llmProfileClaimVerifier(config.igrepLlm),
       sharedInferencePriorityGate,
     ),
     maxSteps: config.maxSteps,

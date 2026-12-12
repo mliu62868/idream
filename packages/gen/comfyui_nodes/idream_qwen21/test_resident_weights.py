@@ -73,6 +73,17 @@ class ResidentWeightsTests(unittest.TestCase):
     def test_mps_uses_identical_bf16_weights_and_restores_original(self):
         self.check_device("mps")
 
+    def test_adapter_delta_is_merged_into_materialized_weight(self):
+        patcher, linear = self.make_patcher("cpu")
+        generator = torch.Generator().manual_seed(11)
+        down, up = torch.randn(4, 256, generator=generator) * .01, torch.randn(32, 4, generator=generator) * .01
+        expected = (linear.weight.dequantize().float() + up @ down).to(torch.bfloat16)
+        prepared = resident_int8_model(patcher, torch.device("cpu"), {"linear": lambda device: up.to(device) @ down.to(device)})
+        torch.testing.assert_close(prepared.get_model_object("diffusion_model.linear").weight, expected, rtol=0, atol=0)
+        self.assertIsInstance(linear.weight, type(linear.weight))  # source left quantized
+        with self.assertRaisesRegex(ValueError, "not materialized"):
+            resident_int8_model(patcher, torch.device("cpu"), {"missing": lambda device: up @ down})
+
     def test_weight_updates_cannot_be_silently_frozen(self):
         model = torch.nn.Module()
         model.diffusion_model = torch.nn.Linear(2, 2)

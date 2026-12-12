@@ -6,6 +6,7 @@ import {
   OPERATOR_SINGLE_IMAGE_ROUTE_MATRIX_KEY,
 } from "./generation-route-authority";
 import { generationWorkflowDescriptor } from "@/server/modules/generation/generation-catalog";
+import { generationProfileIsExplicitSelectionOnly } from "@/server/modules/ourdream/generation-profile-selection";
 import { canonicalSha256 } from "../shared/canonical-json";
 import { toInputJson } from "../shared/prisma-json";
 
@@ -115,7 +116,8 @@ async function configuredOperationalGenerationRoute(
     ],
     take: 80,
   });
-  const ordered = [...profiles].sort((left, right) =>
+  // Automatic route: explicit-only profiles (the fast preview) are never chosen.
+  const ordered = profiles.filter((profile) => !generationProfileIsExplicitSelectionOnly(profile)).sort((left, right) =>
     Number(Boolean(left.requiredEntitlement)) -
       Number(Boolean(right.requiredEntitlement)) ||
     left.costMultiplier - right.costMultiplier ||

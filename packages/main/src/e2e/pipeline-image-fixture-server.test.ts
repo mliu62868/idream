@@ -84,7 +84,7 @@ it.each([false, true].flatMap(recovered => [false, true].map(stream => ({ recove
     expect(response.status).toBe(200);
     const event = stream ? JSON.parse((await response.text()).split("\n")[0]!.slice(6)) : await response.json();
     const message = stream ? event.choices[0].delta : event.choices[0].message;
-    expect(parseMediaTextRequests(message.content, text)).toEqual([]);
+    expect(parseMediaTextRequests(message.content, text)).toEqual({ content: "", excerptCount: 0 });
     expect(event.choices[0].finish_reason).toBe("stop");
     expect(message.tool_calls).toBeUndefined();
     expect(event.usage).toEqual({ prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 });

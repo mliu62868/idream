@@ -283,9 +283,10 @@ export const companionCommitAckSchema = z.discriminatedUnion("accepted", [
  * workspace_prepare: relationship lock + immutable memory copy (or private mkdtemp).
  * workspace_copy: the clone/copy of the canonical memory version alone.
  * memory_reproject: igrep `mem reproject` on the attempt copy.
+ * memory_heal: zero-model `mem maintain` on the attempt copy after wake reported unfinished maintenance.
  * media_extraction: how the independent text of a media Turn was found.
  */
-export const runtimeObservationOperations = ["workspace_prepare", "workspace_copy", "memory_reproject", "media_extraction"] as const;
+export const runtimeObservationOperations = ["workspace_prepare", "workspace_copy", "memory_reproject", "memory_heal", "media_extraction"] as const;
 export const runtimeObservationOutcomes = ["success", "failure", "pure_media_skip", "verified_excerpts", "model"] as const;
 const mediaExtractionOutcomes = new Set<string>(["pure_media_skip", "verified_excerpts", "model", "failure"]);
 
@@ -306,7 +307,7 @@ export const companionEventSchema = z.discriminatedUnion("type", [
   z.object({ ...eventIdentity, type: z.literal("model_request"), request: companionModelRequestEvidenceSchema.required({ provider: true, model: true, usage: true }) }).strict(),
   z.object({ ...eventIdentity, type: z.literal("model_request_started"), request: companionModelRequestEvidenceSchema.required({ provider: true, model: true }).extend({ usage: z.null() }) }).strict(),
   z.object({ ...eventIdentity, type: z.literal("igrep_observation"), operation: z.enum(["wake", "search", "memory", "web", "session", "compaction"]), outcome: z.enum(["hit", "empty", "failure"]), resultCount: nonNegativeInteger.optional(), evidenceMatches: nonNegativeInteger.max(8).optional(), durationMs: nonNegativeInteger,
-    /** A resident profile served from the per-version wake cache instead of a subprocess. */
+    /** Resident memory served from the per-version wake cache instead of a subprocess. */
     cache: z.literal("hit").optional() }).strict(),
   // Content-free Chat-local timing and routing evidence for first-token
   // latency analysis. It is journaled with the AgentRun and never sent to Main.
