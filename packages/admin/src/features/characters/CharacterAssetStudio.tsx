@@ -10,7 +10,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { adminV2Operation } from "@/lib/admin-v2-operation";
 import { characterImageFillSkipMessage, createOrRecoverCharacterRun, createOrRecoverMissingCharacterImage, defaultCharacterImageBrief } from "./creative-run-creation";
-import { useCharacterDraftImageSelection } from "./useCharacterDraftImageSelection";
+import { characterVideoSourceOptions } from "./character-video-sources";
+import { draftImageSelectionFrozen, useCharacterDraftImageSelection } from "./useCharacterDraftImageSelection";
 import {
   clearDurableMutationIntent,
   readActiveDurableMutationIntent,
@@ -63,10 +64,10 @@ import {
   characterAssetRequestInProgress,
   type CharacterAssetStudioBusy,
 } from "./character-asset-studio-view";
-import { IdentityRail } from "./CharacterAssetStudioStage";
+import { CompositionPicker, IdentityRail } from "./CharacterAssetStudioStage";
 import { useCharacterAssetRunDeliveryRefresh, useCharacterAssetRunPolling } from "./use-character-asset-run-refresh";
 import { CharacterAssetCandidatePanel } from "./CharacterAssetStudioCandidatePanel";
-import { BootstrapBriefEditor, CharacterAssetRunHistory } from "./CharacterAssetStudioHistory";
+import { CharacterAssetRunHistory } from "./CharacterAssetStudioHistory";
 import { CharacterAssetDecisionBar, CharacterAssetInspector } from "./CharacterAssetStudioInspector";
 import {
   CharacterAssetStudioAlerts,
@@ -86,6 +87,7 @@ export function CharacterAssetStudio({
   libraryAssets = [],
   permissions,
   onContinue,
+  onCreateVideo,
   onProjectReload,
   commitProjectMutation,
 }: {
@@ -98,6 +100,7 @@ export function CharacterAssetStudio({
     selectDraft: boolean;
   };
   onContinue: (tab: "visual" | "release") => void;
+  onCreateVideo?: (assetId: string) => void;
   onProjectReload: () => Promise<void>;
   commitProjectMutation: CharacterAssetProjectMutation;
 }) {
@@ -108,6 +111,8 @@ export function CharacterAssetStudio({
     liveName: data.character.name,
     liveDescription: data.character.description,
   });
+  const selectionFrozen = draftImageSelectionFrozen(data);
+  const canSelectDraft = permissions.selectDraft && !selectionFrozen;
   const [runPages, setRunPages] = useState<CharacterAssetRunPages>({ purpose: null, history: [], active: [], cursor: null });
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -137,6 +142,7 @@ export function CharacterAssetStudio({
   const [activePurpose, setActivePurpose] = useState<CharacterAssetPurpose>(
     () =>
       savedCreateRequest?.purpose ??
+      (data.visual.identityBootstrap.allowed ? "character_cover" : null) ??
       data.project.draftAssetRouteAuthority?.recoveryPurpose ??
       nextIncompleteCharacterAssetPurpose(data.journey) ??
       "character_chat",
@@ -147,7 +153,7 @@ export function CharacterAssetStudio({
   const activeRuns = runPages.purpose === activePurpose ? runPages.active : [];
   const historyCursor = runPages.purpose === activePurpose ? runPages.cursor : null;
   const appearance = data.preview.draft.appearance;
-  // Preserve the author's scene across placements while varying the framing.
+  // 只在肖像中沿用首图构图，其他展示位保留角色特征并变换场景。
   const [briefs, setBriefs] = useState<Record<CharacterAssetPurpose, string>>(
     () => ({
       character_cover: data.visual.identityBootstrap.allowed
@@ -249,14 +255,9 @@ export function CharacterAssetStudio({
     qualifiedRoute?.sourceVariationAuthority?.ready === true;
   const variationRouteBlocker =
     qualifiedRoute?.sourceVariationAuthority?.blocker ?? "no_qualified_route";
-  const nextIncompletePurpose = nextIncompleteCharacterAssetPurpose(
-    data.journey,
-  );
-  // SPEC: 「已选中」按钮的文案和点击行为必须读同一个值。
-  // INTENT: 文案曾读路由过滤后的 pack、点击读未过滤的原始 pack —— 写着「下一个资产」、点下去跳到别处。
-  // null 表示图池已齐，下一步是核对发布。
-  const advanceTargetPurpose =
-    nextIncompletePurpose === activePurpose ? null : nextIncompletePurpose;
+  // 创作可从任一构图开始。采用后只走还缺的展示位，不按固定顺序覆盖已齐的图片。
+  const missingPurposes = data.journey.assetPack.draft.missingPurposes;
+  const advanceTargetPurpose = missingPurposes.find((purpose) => purpose !== activePurpose);
   const pinnedRunIds = useMemo(
     () =>
       new Set(
@@ -480,6 +481,7 @@ export function CharacterAssetStudio({
   const selectHistoryRun = (event: MouseEvent<HTMLButtonElement>) => {
     runLoader.invalidate();
     setSelectedRun(null);
+    setSelectedIndex(0);
     selectRunId(event.currentTarget.value);
   };
 
@@ -499,6 +501,13 @@ export function CharacterAssetStudio({
     existingImages[0] ??
     null;
   const selectedItem = activeRunDetail?.items[selectedIndex] ?? null;
+  const visibleAssetId = activeRunDetail?.items.length
+    ? selectedItem?.asset?.id
+    : selectedExistingImage?.id;
+  const useForVideo = onCreateVideo && visibleAssetId &&
+    characterVideoSourceOptions(data).some(({ assetId }) => assetId === visibleAssetId)
+    ? () => onCreateVideo(visibleAssetId)
+    : undefined;
   const comparisonItem = comparisonItemId
     ? (activeRunDetail?.items.find((item) => item.id === comparisonItemId) ??
       null)
@@ -539,8 +548,6 @@ export function CharacterAssetStudio({
     Boolean(data.visual.imageReadiness.repair);
   const recurringProductionReady = !bootstrapMode && !productionBlocked;
   const readinessDescriptionId = `character-image-readiness-${data.character.id}`;
-  // INVARIANT: 服务端的 missingPurposes 还过滤了资产可用性（软删 / 归属），前端不另算一份。
-  const missingPurposes = data.journey.assetPack.draft.missingPurposes;
   const [checkedLibrary, setCheckedLibrary] = useState<{
     projectVersion: number;
     candidates: readonly { purpose: CharacterAssetPurpose; asset: CharacterImageSourceAsset }[];
@@ -573,15 +580,17 @@ export function CharacterAssetStudio({
     data.project.draftAssetSelections?.[activePurpose]?.routeCurrent !== false;
   const isSelectedAsset = Boolean(selectedItem?.asset && selectedPackRouteCurrent &&
     selectedPackAssetId === selectedItem.asset.id);
-  const isApprovedItem = Boolean(selectedItem?.asset);
   const decisionActionLabel = isSelectedAsset
-    ? advanceTargetPurpose === null ? "Selected · preview" : "Selected · next asset"
-    : bootstrapMode ? "Set as identity" : activePurpose === "character_cover"
-      ? "Select primary · next asset" : activePurpose === "character_hero"
-        ? "Select hero · next asset" : "Select chat asset · preview";
+    ? advanceTargetPurpose ? "Selected · next asset" : "Selected · preview"
+    : bootstrapMode ? "Set as identity"
+    : activePurpose === "character_cover"
+      ? advanceTargetPurpose ? "Select primary · next asset" : "Select primary · preview"
+      : activePurpose === "character_hero"
+        ? advanceTargetPurpose ? "Select hero · next asset" : "Select hero · preview"
+        : advanceTargetPurpose ? "Select chat asset · next asset" : "Select chat asset · preview";
   const canUseDecisionAction =
     Boolean(selectedItem?.asset) &&
-    (isSelectedAsset || (isApprovedItem && permissions.selectDraft));
+    (isSelectedAsset || canSelectDraft);
   const prepareImageProduction = async () => {
     const readiness = data.visual.imageReadiness;
     if (!readiness || readiness.state !== "repairable" || !readiness.repair)
@@ -635,16 +644,20 @@ export function CharacterAssetStudio({
     runLoader.invalidate();
     setActivePurpose(purpose);
     setMessage(null);
-    const selectedRunForPurpose =
-      data.project.draftAssetSelections?.[purpose]?.runId;
-    const nextRunId = preferredCharacterAssetRunId({
-      runs,
-      purpose,
-      pinnedRunId: selectedRunForPurpose,
-    });
+    // 切换时先读取该用途的任务；旧用途的列表无法判断新任务和草稿图谁优先。
+    const nextRunId = purpose === activePurpose ? preferredCharacterAssetRunId({
+      runs, purpose, pinnedRunId: data.project.draftAssetSelections?.[purpose]?.runId,
+    }) : null;
     selectRunId(nextRunId);
     if (!nextRunId || nextRunId !== selectedRun?.id) setSelectedRun(null);
     setSelectedIndex(0);
+    setSelectedExistingImageId(null);
+    if (options.identityCommitted) {
+      setBriefs((current) => ({
+        ...current,
+        character_cover: defaultCharacterImageBrief("character_cover", subject.name, appearance),
+      }));
+    }
     // The bootstrap completion callback still closes over pre-commit authority.
     if (!bootstrapMode || options.identityCommitted) setWorkspaceMode("library");
   };
@@ -925,8 +938,7 @@ export function CharacterAssetStudio({
       else onContinue("release");
       return;
     }
-    if (!isApprovedItem) return;
-    if (!permissions.selectDraft) return;
+    if (!canSelectDraft) return;
     const nextIdentityVersion = identityBootstrap.nextIdentityVersion;
     const bootstrapReason = `Establish the selected first portrait as identity version ${nextIdentityVersion} and the next Release primary image`;
     const bootstrapBody = {
@@ -1007,22 +1019,15 @@ export function CharacterAssetStudio({
         };
       },
       afterRefresh: () => {
-        if (activePurpose === "character_cover") {
-          choosePurpose("character_hero", {
-            identityCommitted: bootstrapMode,
-          });
-        } else if (activePurpose === "character_hero") {
-          choosePurpose("character_chat");
-        } else {
-          onContinue("release");
-        }
+        if (advanceTargetPurpose) choosePurpose(advanceTargetPurpose, { identityCommitted: bootstrapMode });
+        else onContinue("release");
       },
     });
   };
 
   if (!permissions.read)
     return <CharacterAssetStudioNoPermission />;
-  if (loading)
+  if (loading && runPages.purpose === null)
     return <CharacterAssetStudioLoading />;
   const generationAction = characterAssetGenerationAction({
     activePurpose,
@@ -1045,14 +1050,14 @@ export function CharacterAssetStudio({
   });
 
   return (
-    <div className="space-y-4 pb-12">
+    <div className="space-y-3">
       <CharacterAssetStudioAlerts error={error} statusMessage={statusMessage} />
       {!recurringProductionReady ? (
         <CharacterAssetStudioSetupPanel
           bootstrapMode={bootstrapMode}
           busy={busy}
           canGenerate={canGenerate}
-          canSelectDraft={permissions.selectDraft}
+          canSelectDraft={canSelectDraft}
           data={data}
           generationAction={generationAction}
           imageProductionRepairable={imageProductionRepairable}
@@ -1061,10 +1066,12 @@ export function CharacterAssetStudio({
           onPrepare={() => void prepareImageProduction()}
           onRefresh={() => void refreshWorkspace()}
           onRegenerate={regenerateUnderCurrentRoute}
-          productionBlocked={productionBlocked}
           readinessDescriptionId={readinessDescriptionId}
           regenerateLabel={regenerateLabel}
-          subjectName={subject.name}
+          brief={briefs[activePurpose]}
+          onBriefChange={(brief) => setBriefs((current) => ({ ...current, [activePurpose]: brief }))}
+          recovering={Boolean(runCreationIntent)}
+          mutationContextLocked={mutationContextLocked}
         />
       ) : null}
 
@@ -1079,12 +1086,29 @@ export function CharacterAssetStudio({
         />
       ) : null}
 
-      <IdentityRail data={data} onRepair={() => onContinue("visual")} />
+      {recurringProductionReady ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CompositionPicker
+            activePurpose={activePurpose}
+            disabled={mutationContextLocked || busy !== null || pendingRegeneratePurpose !== null}
+            missingPurposes={missingPurposes}
+            onChoose={choosePurpose}
+            onRefresh={busy === null && !refreshWarning ? () => void refreshWorkspace() : undefined}
+          />
+          <IdentityRail data={data} onRepair={() => onContinue("visual")} />
+        </div>
+      ) : null}
+      {productionBlocked ? <IdentityRail data={data} onRepair={() => onContinue("visual")} /> : null}
+      {selectionFrozen ? (
+        <p className="text-sm text-[var(--ad-yellow-text)]" role="status">
+          {t("A candidate release is waiting. Publish or discard it before changing images.")}
+        </p>
+      ) : null}
 
       {recurringProductionReady && candidates.length > 0 ? (
         <LibraryCandidateStrip
           candidates={candidates}
-          disabled={!permissions.selectDraft || busy !== null || mutationContextLocked}
+          disabled={!canSelectDraft || busy !== null || mutationContextLocked}
           onSelect={(purpose, asset) => void selection.selectLibraryAsset(purpose, asset, () => {
             const next = missingPurposes.find((missing) => missing !== purpose);
             if (next) choosePurpose(next);
@@ -1121,84 +1145,72 @@ export function CharacterAssetStudio({
           warning={refreshWarning}
         />
       ) : null}
-      <div className={characterAssetStudioLayoutClass}>
-        <CharacterAssetCandidatePanel
-          activePurpose={activePurpose}
-          activeRunDetail={activeRunDetail}
-          bootstrapMode={bootstrapMode}
-          comparisonItem={comparisonItem}
-          comparisonItemId={comparisonItemId}
-          existingImages={existingImages}
-          mutationContextLocked={mutationContextLocked}
-          onActivate={activateCandidate}
-          onCloseComparison={() => setComparisonItemId(null)}
-          onCompare={toggleCandidateComparison}
-          onContinueVisual={() => onContinue("visual")}
-          onSelectExistingImage={setSelectedExistingImageId}
-          productionBlocked={productionBlocked}
-          qualifiedRoute={qualifiedRoute}
-          selectedExistingImage={selectedExistingImage}
-          selectedItem={selectedItem}
-          selectedPackAssetId={selectedPackAssetId}
-          subjectName={subject.name}
-          unconfirmedOperations={unconfirmedOperations}
-          variationRouteBlocker={variationRouteBlocker}
-          variationRouteReady={variationRouteReady}
-        />
-        <CharacterAssetInspector
-          activePurpose={activePurpose}
-          batchCount={batchCount}
-          bootstrapMode={bootstrapMode}
-          briefs={briefs}
-          busy={busy}
-          canSelectDraft={permissions.selectDraft}
-          estimates={data.visual.imageGenerationEstimates}
-          generationAction={generationAction}
-          mutationContextLocked={mutationContextLocked}
-          negativePrompts={negativePrompts}
-          onGenerate={() => void createRun(activePurpose, [], batchCount)}
-          orientation={orientationForPurpose(activePurpose)}
-          productionBlocked={productionBlocked}
-          profileKey={bootstrapMode ? bootstrapProfile?.profileKey : qualifiedRoute?.generationProfileKey}
-          recurringProductionReady={recurringProductionReady}
-          selectedItem={selectedItem}
-          setBatchCount={setBatchCount}
-          setBriefs={setBriefs}
-          setNegativePrompts={setNegativePrompts}
-          setWorkspaceMode={setWorkspaceMode}
-          workspaceMode={workspaceMode}
-        />
-      </div>
-
-      {selectedItem &&
-      !productionBlocked &&
-      (!recurringProductionReady || workspaceMode === "review" || selectedItem.asset) ? (
-        <CharacterAssetDecisionBar
-          bootstrapMode={bootstrapMode}
-          busy={busy}
-          canGenerate={canGenerate}
-          canUseDecisionAction={canUseDecisionAction}
-          comparisonItem={comparisonItem}
-          decisionActionLabel={decisionActionLabel}
-          isApprovedItem={isApprovedItem}
-          mutationContextLocked={mutationContextLocked}
-          onApprove={() => void approveAndContinue()}
-          onCloseComparison={() => setComparisonItemId(null)}
-          onGenerateVariation={(assetId) => void createRun(activePurpose, [assetId])}
-          refreshWarning={refreshWarning}
-          selectedItem={selectedItem}
-          unconfirmedOperations={unconfirmedOperations}
-          variationRouteReady={variationRouteReady}
-        />
-      ) : null}
-
-      {bootstrapMode ? (
-        <BootstrapBriefEditor
-          activePurpose={activePurpose}
-          briefs={briefs}
-          mutationContextLocked={mutationContextLocked}
-          setBriefs={setBriefs}
-        />
+      {!productionBlocked && (!bootstrapMode || activeRunDetail?.items.length || selectedExistingImage) ? (
+        <div className={characterAssetStudioLayoutClass}>
+          <CharacterAssetCandidatePanel
+            activePurpose={activePurpose}
+            activeRunDetail={activeRunDetail}
+            bootstrapMode={bootstrapMode}
+            comparisonItem={comparisonItem}
+            comparisonItemId={comparisonItemId}
+            existingImages={existingImages}
+            mutationContextLocked={mutationContextLocked}
+            onActivate={activateCandidate}
+            onCloseComparison={() => setComparisonItemId(null)}
+            onCompare={toggleCandidateComparison}
+            onContinueVisual={() => onContinue("visual")}
+            onSelectExistingImage={setSelectedExistingImageId}
+            onCreateVideo={busy === null && !mutationContextLocked && !comparisonItem ? useForVideo : undefined}
+            qualifiedRoute={qualifiedRoute}
+            selectedExistingImage={selectedExistingImage}
+            selectedItem={selectedItem}
+            selectedPackAssetId={selectedPackAssetId}
+            subjectName={subject.name}
+            unconfirmedOperations={unconfirmedOperations}
+            variationRouteBlocker={variationRouteBlocker}
+            variationRouteReady={variationRouteReady}
+          />
+          <div className="min-w-0 space-y-3 xl:sticky xl:top-24">
+            {selectedItem?.asset ? (
+              <CharacterAssetDecisionBar
+                bootstrapMode={bootstrapMode}
+                busy={busy}
+                canGenerate={canGenerate}
+                canUseDecisionAction={canUseDecisionAction}
+                comparisonItem={comparisonItem}
+                decisionActionLabel={decisionActionLabel}
+                mutationContextLocked={mutationContextLocked}
+                onApprove={() => void approveAndContinue()}
+                onCloseComparison={() => setComparisonItemId(null)}
+                onGenerateVariation={(assetId) => void createRun(activePurpose, [assetId])}
+                refreshWarning={refreshWarning}
+                selectedItem={selectedItem}
+                variationRouteReady={variationRouteReady}
+              />
+            ) : null}
+            <CharacterAssetInspector
+              activePurpose={activePurpose}
+              batchCount={batchCount}
+              briefs={briefs}
+              busy={busy}
+              canSelectDraft={permissions.selectDraft}
+              estimates={data.visual.imageGenerationEstimates}
+              generationAction={generationAction}
+              mutationContextLocked={mutationContextLocked}
+              negativePrompts={negativePrompts}
+              onGenerate={() => void createRun(activePurpose, [], batchCount)}
+              orientation={orientationForPurpose(activePurpose)}
+              profileKey={savedCreateRequest?.profileId ?? qualifiedRoute?.generationProfileKey}
+              recurringProductionReady={recurringProductionReady}
+              selectedItem={selectedItem}
+              setBatchCount={setBatchCount}
+              setBriefs={setBriefs}
+              setNegativePrompts={setNegativePrompts}
+              setWorkspaceMode={setWorkspaceMode}
+              workspaceMode={workspaceMode}
+            />
+          </div>
+        </div>
       ) : null}
       <CharacterAssetRunHistory
         activePurpose={activePurpose}

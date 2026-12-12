@@ -3,6 +3,7 @@
 import { useAdminI18n } from "@/components/admin/i18n";
 import Link from "next/link";
 import Image from "next/image";
+import { useState } from "react";
 import type { CharacterPortfolioItem } from "@idream/shared/admin";
 import { ImageIcon } from "lucide-react";
 
@@ -24,7 +25,9 @@ export function CharacterPortfolioVisual({
   const { t } = useAdminI18n();
   const draftCount = visualProduction.draftPurposes.length;
   const liveCount = visualProduction.livePurposes.length;
+  const [failedPortrait, setFailedPortrait] = useState<string | null>(null);
   const canRenderPrimaryImage =
+    visualProduction.primaryImageUrl !== failedPortrait &&
     visualProduction.primaryImageUrl !== null &&
     (canOpenAssets || visualProduction.primaryImageSource !== "draft");
   const mediaClassName =
@@ -42,6 +45,7 @@ export function CharacterPortfolioVisual({
             className="h-full w-full object-cover"
             height={variant === "compact" ? 80 : 640}
             loading={eager ? "eager" : "lazy"}
+            onError={() => setFailedPortrait(visualProduction.primaryImageUrl)}
             src={visualProduction.primaryImageUrl as string}
             unoptimized
             width={variant === "compact" ? 80 : 720}
@@ -58,7 +62,7 @@ export function CharacterPortfolioVisual({
                   variant === "compact" ? "sr-only" : "text-xs font-semibold"
                 }
               >
-                {t("No primary role portrait")}
+                {t(failedPortrait && failedPortrait === visualProduction.primaryImageUrl ? "Portrait unavailable" : "No primary role portrait")}
               </span>
             </div>
           </div>

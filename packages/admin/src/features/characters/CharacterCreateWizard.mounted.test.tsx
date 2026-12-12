@@ -230,11 +230,60 @@ describe("Character create wizard restore authority", () => {
     await act(async () => root.render(<CharacterCreateWizard actorId="operator-tags" canCreate canTag />));
     await waitUntil(() => Boolean(container.querySelector('[data-testid="character-create-tags"] button')));
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="character-create-tags"] button')!.click());
+    // 本机已保存也包括最后一步选的标签，刷新后再完成创建应和原地提交相同。
+    await act(async () => root.render(null));
+    await act(async () => root.render(<CharacterCreateWizard actorId="operator-tags" canCreate canTag />));
+    await waitUntil(() => Boolean(container.querySelector('[data-testid="character-create-tags"] button')));
+    expect(container.querySelector('[data-testid="character-create-tags"] button')?.getAttribute("aria-pressed")).toBe("true");
     await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Save private draft"))!.click());
     await waitUntil(() => routerPush.mock.calls.length === 1);
     expect(creates).toEqual([expect.objectContaining({ tagIds: ["tag-1"], confirmation: "CREATE CHARACTER" })]);
     expect(adminV2Request.mock.calls.filter(([, options]) => options?.method && options.method !== "GET")).toHaveLength(1);
     expect(routerPush).toHaveBeenCalledWith("/admin/characters/chr-1?tab=assets");
+  });
+
+  it("does not submit restored local tags after tag access is lost", async () => {
+    const key = "idream.admin.character-create-draft.v3:operator-tags";
+    window.localStorage.setItem(key, JSON.stringify({ ...restoredDraft, tagIds: ["tag-1"] }));
+    adminV2Request.mockResolvedValue({
+      characterId: "chr-1", characterContentVersionId: "v1", projectId: "p1", revisionId: "r1",
+      projectVersion: 1, contentVersion: 1, deepLink: "/admin/characters/chr-1?tab=assets", replayed: false,
+    });
+    await act(async () => root.render(<CharacterCreateWizard actorId="operator-tags" canCreate />));
+    await waitUntil(() => container.textContent?.includes("Review draft") === true);
+    expect(container.querySelector('[data-testid="character-create-tags"]')).toBeNull();
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Save private draft"))!.click());
+    expect(adminV2Request.mock.calls.find(([, options]) => options?.method === "POST")?.[1]?.body)
+      .toEqual(expect.objectContaining({ ...restoredDraft, confirmation: "CREATE CHARACTER" }));
+    expect(adminV2Request.mock.calls.find(([, options]) => options?.method === "POST")?.[1]?.body).not.toHaveProperty("tagIds");
+  });
+
+  it("ignores an AI response that arrives after the operator has discarded that draft", async () => {
+    const response = Promise.withResolvers<unknown>();
+    adminV2Request.mockImplementation(async (path) => path.endsWith("character-assist")
+      ? response.promise
+      : { items: [] });
+    await act(async () => root.render(<CharacterCreateWizard canCreate />));
+    await waitUntil(() => Boolean(container.querySelector("#character-create-idea")));
+    for (const selector of ['[name="persona.name"]', "#character-create-idea"]) {
+      const input = container.querySelector<HTMLInputElement>(selector)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Mira");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Fill with AI"))!.click());
+    expect(adminV2Request.mock.calls.some(([path]) => path.endsWith("character-assist"))).toBe(true);
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Discard draft")!.click());
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent?.trim() === "Discard draft")!.click());
+    await act(async () => response.resolve({
+      description: "A dry night-shift nurse.", nameIdeas: ["Mira"],
+      advancedDetails: { detailsMarkdown: "", firstMessage: "Long shift?", visualBrief: "" },
+      failedStages: [], runtime: { provider: "pipeline", pipelineUrl: null, model: "m" },
+    }));
+    expect(container.querySelector<HTMLInputElement>('[name="persona.name"]')?.value).toBe("");
+    expect(container.querySelector<HTMLInputElement>("#character-create-idea")?.value).toBe("");
+    expect(window.localStorage.getItem("idream.admin.character-create-draft.v3:anonymous")).toBeNull();
   });
 
   it("offers neither inspiration nor templates to someone who cannot create", async () => {
@@ -318,6 +367,19 @@ describe("Character create wizard restore authority", () => {
       visualDirection: expect.objectContaining({ identityAnchor: "Dark wavy hair", referenceDirection: expect.stringMatching(/\S/) }),
     })]);
     expect(creates[0]).not.toHaveProperty("tagIds");
+  });
+
+  it("can reuse the first feature on the visual step without changing custom framing", async () => {
+    window.localStorage.setItem("idream.admin.character-create-draft.v3:operator-a", JSON.stringify({
+      ...restoredDraft,
+      visualDirection: { ...restoredDraft.visualDirection, identityAnchor: "" },
+    }));
+    await act(async () => root.render(<CharacterCreateWizard actorId="operator-a" canCreate />));
+    await waitUntil(() => Boolean(container.querySelector('[name="visualDirection.identityAnchor"]')));
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Use the first feature"))!.click());
+    expect(container.querySelector<HTMLTextAreaElement>('[name="visualDirection.identityAnchor"]')?.value).toBe("dark wavy hair");
+    expect(container.querySelector<HTMLTextAreaElement>('[name="visualDirection.referenceDirection"]')?.value).toBe("Natural portrait light");
+    expectNoRequestsBesideTemplateList();
   });
 
   it("returns a rejected placeholder from the final step to the editable field", async () => {
@@ -407,6 +469,9 @@ describe("Character create wizard restore authority", () => {
   });
 
   it("lets an assigned editor resume an authorized draft without offering creation", async () => {
+    const storageKey = "idream.admin.character-create-draft.v3:scoped-operator";
+    const otherDraft = JSON.stringify({ ...restoredDraft, persona: { ...restoredDraft.persona, name: "My unsent local draft" } });
+    window.localStorage.setItem(storageKey, otherDraft);
     window.history.replaceState(null, "", "/admin/characters/new?draft=assigned-character");
     adminV2Request.mockImplementation(async (path, options) => {
       if (path.endsWith("/assigned-character/project") && options?.method === "GET") return {
@@ -422,7 +487,32 @@ describe("Character create wizard restore authority", () => {
     const save = [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Save private draft")!;
     await act(async () => save.click());
     expect(routerPush).toHaveBeenCalledWith("/admin/characters/assigned-character");
+    expect(window.localStorage.getItem(storageKey)).toBe(otherDraft);
     expect(adminV2Request.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+  });
+
+  it("shows the server's updated traits after a conflict even when already on the visual step", async () => {
+    window.history.replaceState(null, "", "/admin/characters/new?draft=shared-character");
+    let version = 0;
+    adminV2Request.mockImplementation(async (_path, options) => {
+      if (options?.method === "PATCH") throw new AdminV2RequestError("Version mismatch", 409, "conflict");
+      version += 1;
+      return {
+        authority: { characterId: "shared-character", projectId: "project", projectVersion: version, deepLink: "/admin/characters/shared-character" },
+        draft: { ...restoredDraft, visualDirection: { ...restoredDraft.visualDirection, stableTraits: [`server ${version}`] } },
+      };
+    });
+    await act(async () => root.render(<CharacterCreateWizard canCreate />));
+    const traits = () => container.querySelector<HTMLTextAreaElement>('[name="visualDirection.stableTraits"]');
+    await waitUntil(() => traits()?.value === "server 1");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(traits(), "changed locally");
+      traits()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Save private draft")!.click());
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Reload draft")!.click());
+    await waitUntil(() => container.textContent?.includes("version 2") === true);
+    expect(traits()?.value).toBe("server 2");
   });
 
   // SPEC: tags travel only with the first create; a resumed server draft is an existing Character whose
@@ -1054,6 +1144,79 @@ describe("Character create wizard restore authority", () => {
         scope: "character-project:create:operator-a",
       })?.idempotencyKey,
     ).toBe("unresolved-new-character-key");
+  });
+
+  it.each(["committed", "rejected"])("keeps this tab's unsent edits when another tab's creation is %s", async (outcome) => {
+    const storageKey = "idream.admin.character-create-draft.v3:operator-a";
+    window.localStorage.setItem(storageKey, JSON.stringify(restoredDraft));
+    await act(async () => root.render(<CharacterCreateWizard actorId="operator-a" canCreate />));
+    const traits = () => container.querySelector<HTMLTextAreaElement>('[name="visualDirection.stableTraits"]');
+    await waitUntil(() => Boolean(traits()));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(traits(), "New local traits");
+      traits()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const localEdit = window.localStorage.getItem(storageKey);
+    expect(localEdit).toContain("New local traits");
+
+    // The second tab claims the original draft after this tab has already been edited.
+    const requestSnapshot = {
+      ...restoredDraft, confirmation: "CREATE CHARACTER",
+      reason: { code: "character_wizard_started", summary: "Create a server-authoritative Character draft" },
+    };
+    beginDurableMutationIntent({
+      scope: "character-project:create:operator-a",
+      signature: JSON.stringify(requestSnapshot),
+      requestSnapshot,
+      createIdempotencyKey: () => "other-tab-key",
+    });
+    const click = async (label: string) => act(async () => {
+      [...container.querySelectorAll("button")].find((button) => button.textContent?.includes(label))!.click();
+    });
+    await click("Save private draft");
+    expectNoRequestsBesideTemplateList();
+    adminV2Request.mockImplementation(async () => {
+      if (outcome === "rejected") throw new AdminV2RequestError("Rejected", 400, "bad_request");
+      return { characterId: "chr-a", characterContentVersionId: "v1", projectId: "p1", revisionId: "r1",
+        projectVersion: 1, contentVersion: 1, deepLink: "/admin/characters/chr-a?tab=assets", replayed: true };
+    });
+    await click("Resume Character creation");
+    expect(adminV2Request).toHaveBeenCalledWith("/api/v2/admin/characters", expect.objectContaining({
+      method: "POST", idempotencyKey: "other-tab-key", body: requestSnapshot,
+    }));
+    expect(routerPush).toHaveBeenCalledTimes(outcome === "committed" ? 1 : 0);
+    expect(window.localStorage.getItem(storageKey)).toBe(localEdit);
+    expect(traits()?.value).toBe(restoredDraft.visualDirection.stableTraits[0]);
+  });
+
+  it("resumes with the original key and goes straight to the portrait without deleting a newer local draft", async () => {
+    const requestSnapshot = {
+      ...restoredDraft, tagIds: ["tag-a"], confirmation: "CREATE CHARACTER",
+      reason: { code: "character_wizard_started", summary: "Create a server-authoritative Character draft" },
+    };
+    beginDurableMutationIntent({
+      scope: "character-project:create:operator-a",
+      signature: JSON.stringify(requestSnapshot),
+      requestSnapshot,
+      createIdempotencyKey: () => "unresolved-new-character-key",
+    });
+    const storageKey = "idream.admin.character-create-draft.v3:operator-a";
+    window.localStorage.setItem(storageKey, JSON.stringify({ ...restoredDraft, tagIds: ["tag-a"] }));
+    const newer = JSON.stringify({ ...restoredDraft, persona: { ...restoredDraft.persona, name: "Newer Mira" } });
+    adminV2Request.mockImplementation(async () => {
+      window.localStorage.setItem(storageKey, newer);
+      return { characterId: "chr-a", characterContentVersionId: "v1", projectId: "p1", revisionId: "r1",
+        projectVersion: 1, contentVersion: 1, deepLink: "/admin/characters/chr-a?tab=assets", replayed: true };
+    });
+    await act(async () => root.render(<CharacterCreateWizard actorId="operator-a" canCreate canTag />));
+    await waitUntil(() => container.textContent?.includes("Resume Character creation") === true);
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Resume Character creation"))!.click());
+    expect(adminV2Request).toHaveBeenCalledTimes(1);
+    expect(adminV2Request).toHaveBeenCalledWith("/api/v2/admin/characters", expect.objectContaining({
+      method: "POST", idempotencyKey: "unresolved-new-character-key", body: requestSnapshot,
+    }));
+    expect(routerPush).toHaveBeenCalledWith("/admin/characters/chr-a?tab=assets");
+    expect(window.localStorage.getItem(storageKey)).toBe(newer);
   });
 
   it("clears the committed creation receipt before non-authoritative URL synchronization", async () => {

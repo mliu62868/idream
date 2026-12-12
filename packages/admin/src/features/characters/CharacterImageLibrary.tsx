@@ -17,7 +17,8 @@ import {
 import { WorkspaceButton, fieldClass } from "@/features/operations/WorkspaceUi";
 import { adminV2Operation } from "@/lib/admin-v2-operation";
 import { readActiveDurableMutationIntent } from "@/lib/durable-mutation-intent";
-import { ADMIN_WORKSPACE_REFRESH_EVENT } from "@/features/workspace-refresh";
+import { useCharacterLibraryAssets } from "./use-character-library-assets";
+import { usableLibraryVideoSource } from "./character-video-sources";
 import { CharacterAssetStudio } from "./CharacterAssetStudio";
 import type { CharacterAssetProjectMutation } from "./character-asset-studio-authority";
 import type { CharacterChatLibrarySource } from "./CharacterChatLibrary";
@@ -25,7 +26,6 @@ import { operatorReasonOrDefault, CHARACTER_LIBRARY_ARCHIVE_DEFAULT_REASON } fro
 import { characterAssetPurposeLabel, characterAssetPurposes, purposeConfig, type CharacterAssetPurpose } from "./character-asset-studio-authority";
 import { draftImageSelectionFrozen, useCharacterDraftImageSelection } from "./useCharacterDraftImageSelection";
 
-const SEARCH_DEBOUNCE_MS = 300;
 const BULK_ARCHIVE_LIMIT = 100;
 // The server names files it did not receive a name for; such a name says nothing.
 const GENERIC_FILENAME = /^image-source\.[a-z0-9]+$/i;
@@ -38,6 +38,7 @@ type CharacterImageLibraryProps = {
   canCreate: boolean;
   canArchive: boolean;
   placements?: ReactNode;
+  onCreateVideo?: (assetId: string) => void;
   onContinue: (tab: "visual" | "release") => void;
   /** Opens this image in the Chat media library tab. */
   onSetUpChatContent?: (source: CharacterChatLibrarySource) => void;
@@ -58,19 +59,14 @@ export function CharacterImageLibrary({
   canArchive,
   placements,
   onContinue,
+  onCreateVideo,
   onSetUpChatContent,
   onProjectReload,
   commitProjectMutation,
 }: CharacterImageLibraryProps) {
   const { locale, t } = useAdminI18n();
-  const [assets, setAssets] = useState<CharacterImageSourceAsset[]>([]);
-  const [search, setSearch] = useState("");
-  const [searchTerm, setSearchTerm] = useState("");
   const [archiveSelection, setArchiveSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [placingAssetId, setPlacingAssetId] = useState<string | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const requestVersion = useRef(0);
-  const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const activeImage = data.mediaOperations.operations.find((operation) =>
     operation.modality === "image" && operation.requestId &&
@@ -91,7 +87,6 @@ export function CharacterImageLibrary({
     ? "Generation result awaiting confirmation"
     : "Image request in progress";
   const [error, setError] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [archiveSpec, setArchiveSpec] = useState<ConfirmSpec | null>(null);
   const archiveGeneration = useRef(0);
@@ -99,49 +94,18 @@ export function CharacterImageLibrary({
   if (archiveSpec && !canArchive) setArchiveSpec(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadAssets = useCallback(async (cursor: string | null = null) => {
-    if (!canRead) return;
-    const version = ++requestVersion.current;
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const result = await adminV2Operation(
-        "GET /api/v2/admin/characters/:id/image-sources",
-        {
-          path: { id: data.character.id },
-          query: new URLSearchParams({ purpose: "character_library",
-            ...(searchTerm ? { search: searchTerm } : {}),
-            ...(cursor ? { cursor } : {}),
-          }),
-        },
-      );
-      if (version !== requestVersion.current) return;
-      setAssets((current) => cursor ? [...current, ...result.items] : [...result.items]);
-      setNextCursor(result.nextCursor ?? null);
-    } catch (cause) {
-      if (version === requestVersion.current) setLoadError(cause instanceof Error ? cause.message : t("Character images could not be loaded"));
-    } finally {
-      if (version === requestVersion.current) setLoading(false);
-    }
-  }, [canRead, data.character.id, searchTerm, t]);
-
-  useEffect(() => {
-    const term = search.trim();
-    if (term === searchTerm) return;
-    // Clearing is immediate; typing waits so a word is one request, not one per key.
-    const timer = window.setTimeout(() => setSearchTerm(term), term ? SEARCH_DEBOUNCE_MS : 0);
-    return () => window.clearTimeout(timer);
-  }, [search, searchTerm]);
-
-  useEffect(() => {
-    const refresh = () => void loadAssets();
-    const timer = window.setTimeout(() => void loadAssets(), 0);
-    window.addEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, refresh);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, refresh);
-    };
-  }, [loadAssets]);
+  const { assets, search, setSearch, loadAssets, loading, loadError, nextCursor } = useCharacterLibraryAssets(
+    canRead,
+    useCallback((term, cursor) => adminV2Operation("GET /api/v2/admin/characters/:id/image-sources", {
+      path: { id: data.character.id },
+      query: new URLSearchParams({
+        purpose: "character_library",
+        ...(term ? { search: term } : {}),
+        ...(cursor ? { cursor } : {}),
+      }),
+    }), [data.character.id]),
+    t("Character images could not be loaded"),
+  );
 
   const selection = useCharacterDraftImageSelection({
     actorId,
@@ -213,7 +177,8 @@ export function CharacterImageLibrary({
       setMessage(t(data.visual.identityBootstrap.allowed
         ? "Image imported. Establish an identity to use it as a display image."
         : "Image imported. Choose which display image it fills."));
-      await loadAssets();
+      // 上传已提交。视频源列表来自角色详情，刷新出错时保留成功回执，避免重复上传。
+      await refreshAfterProduction().catch(() => setError(t("Character assets could not be refreshed")));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("Image import failed"));
     } finally {
@@ -247,7 +212,7 @@ export function CharacterImageLibrary({
           if (generation !== archiveGeneration.current) return;
           setMessage(single ? t("Image removed from the library") : t("{count} images removed from the library", { count: assetIds.length }));
           setArchiveSelection(new Set());
-          await loadAssets();
+          await refreshAfterProduction().catch(() => setError(t("Character assets could not be refreshed")));
         } catch (cause) {
           if (generation !== archiveGeneration.current) return;
           const blocker = assetArchiveBlocker(cause);
@@ -288,6 +253,7 @@ export function CharacterImageLibrary({
         libraryAssets={assets}
         key={`${actorId}:${data.character.id}:production`}
         onContinue={onContinue}
+        onCreateVideo={onCreateVideo}
         onProjectReload={refreshAfterProduction}
         permissions={{
           read: canReadProduction,
@@ -300,90 +266,42 @@ export function CharacterImageLibrary({
 
   return (
     <div className="space-y-5">
-      {incomplete ? (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ad-border)] bg-[var(--ad-surface)] px-4 py-2">
-            <div>
-              <h3 className="text-sm font-semibold">{t("{completed}/{total} display images ready", { completed, total })}</h3>
-              <p className="mt-1 text-xs text-[var(--ad-text-muted)]">
-                {t("Next image: {slot}", { slot: t(characterAssetPurposeLabel(missingPurposes[0])) })}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              {canCreate ? (
-                <WorkspaceButton disabled={uploading} onClick={() => inputRef.current?.click()}>
-                  {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload aria-hidden="true" className="h-4 w-4" />}
-                  {t("Import existing image")}
-                </WorkspaceButton>
-              ) : null}
-              {placements ? <a className="text-sm font-semibold underline" href="#character-placement-title">{t("Choose from library")}</a> : null}
-            </div>
-          </div>
-          {feedback}
-          {creator}
-        </>
-      ) : null}
-      <section className="rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4 sm:p-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ad-text-muted)]">
-              {t("Character image library")}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="break-words text-lg font-semibold">{t("All images for {name}", { name: data.preview.draft.name })}</h3>
+          {incomplete && missingPurposes[0] ? (
+            <p className="mt-1 text-xs text-[var(--ad-text-muted)]">
+              {t("Next image: {slot}", { slot: t(characterAssetPurposeLabel(missingPurposes[0])) })}
             </p>
-            <h3 className="mt-1 text-xl font-semibold">{t("All images for {name}", { name: data.character.name })}</h3>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--ad-text-muted)]">
-              {t("Create or import images for this Character’s display images.")}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {/* INTENT: 隐藏的文件框也是可聚焦的「Import image」按钮；没有上传权限的人（发布运营）
-                不能看到一个点了也什么都不做的入口。 */}
-            {canCreate ? (
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {placements ? <a className="inline-flex min-h-9 items-center px-1 text-sm font-semibold underline underline-offset-4" href="#character-placement-title">{t("Choose from library")}</a> : null}
+          {canCreate ? (
+            <>
               <input
                 accept="image/jpeg,image/png,image/webp"
                 aria-label={t("Import image")}
-                className="sr-only"
+                hidden
                 onChange={(event) => void upload(event)}
                 ref={inputRef}
                 type="file"
               />
-            ) : null}
-            {!incomplete && canCreate ? (
               <WorkspaceButton disabled={uploading} onClick={() => inputRef.current?.click()}>
-                {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                {t("Import image")}
+                {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload aria-hidden="true" className="h-4 w-4" />}
+                {t(incomplete ? "Import existing image" : "Import image")}
               </WorkspaceButton>
-            ) : null}
-            {/* SPEC: 生图入口只给有 creative.run.write 的人；只读者仅在有进行中的生成时能查看。 */}
-            {canCreate || activeImage || showGenerator ? (
-              <WorkspaceButton disabled={!canReadProduction} onClick={() => setGeneratorOpen((open) => !open)} tone="primary">
-                {showGenerator ? <X className="h-4 w-4" /> : <WandSparkles className="h-4 w-4" />}
-                {t(showGenerator ? "Close creator" : activeImage ? "View generation" : "Create images")}
-              </WorkspaceButton>
-            ) : null}
-          </div>
-        </div>
-        <label className="relative mt-5 block max-w-md">
-          <span className="sr-only">{t("Search images")}</span>
-          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[var(--ad-text-muted)]" />
-          <input
-            className={`${fieldClass} pl-9`}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t("Search by file name, tag, description or date")}
-            value={search}
-          />
-        </label>
-        {canArchive && archiveSelection.size > 0 ? (
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-sm" data-testid="image-library-bulk-actions">
-            <span>{t("{count} selected", { count: archiveSelection.size })}</span>
-            <WorkspaceButton onClick={() => requestArchive([...archiveSelection])} tone="danger">
-              <Trash2 className="h-4 w-4" /> {t("Remove from library")}
+            </>
+          ) : null}
+          {canCreate || activeImage || showGenerator ? (
+            <WorkspaceButton aria-expanded={showGenerator} disabled={!canReadProduction} onClick={() => setGeneratorOpen((open) => !open)} tone={showGenerator ? "default" : "primary"}>
+              {showGenerator ? <X aria-hidden="true" className="h-4 w-4" /> : <WandSparkles aria-hidden="true" className="h-4 w-4" />}
+              {t(showGenerator ? "Close creator" : activeImage ? "View generation" : "Create images")}
             </WorkspaceButton>
-            <WorkspaceButton onClick={() => setArchiveSelection(new Set())}>{t("Clear selection")}</WorkspaceButton>
-          </div>
-        ) : null}
-      </section>
-
-      {!incomplete ? feedback : null}
+          ) : null}
+        </div>
+      </div>
+      {feedback}
       {loadError ? (
         <div className="rounded-lg bg-[var(--ad-red-bg)] p-4 text-sm text-[var(--ad-red-text)]" role="alert">
           <p className="font-semibold">{t("Character images could not be loaded")}</p>
@@ -397,10 +315,29 @@ export function CharacterImageLibrary({
       ) : null}
 
       {activeImage ? <p className="rounded-lg bg-[var(--ad-blue-bg)] p-3 text-sm" role="status">{t(activeImageLabel)}</p> : null}
-      {!incomplete ? creator : null}
+      {creator}
       {placements}
 
       <section aria-busy={loading} aria-label={t("Character image library")}>
+        <label className="relative mb-3 block max-w-md">
+          <span className="sr-only">{t("Search images")}</span>
+          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[var(--ad-text-muted)]" />
+          <input
+            className={`${fieldClass} pl-9`}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t("Search by file name, tag, description or date")}
+            value={search}
+          />
+        </label>
+        {canArchive && archiveSelection.size > 0 ? (
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" data-testid="image-library-bulk-actions">
+            <span>{t("{count} selected", { count: archiveSelection.size })}</span>
+            <WorkspaceButton onClick={() => requestArchive([...archiveSelection])} tone="danger">
+              <Trash2 className="h-4 w-4" /> {t("Remove from library")}
+            </WorkspaceButton>
+            <WorkspaceButton onClick={() => setArchiveSelection(new Set())}>{t("Clear selection")}</WorkspaceButton>
+          </div>
+        ) : null}
         {/* SPEC: Only a successful read can establish an empty library. */}
         {loading && assets.length === 0 ? (
           <div className="grid min-h-48 place-items-center rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)]">
@@ -430,7 +367,7 @@ export function CharacterImageLibrary({
                   thumbnailUrl: asset.thumbnailUrl ?? asset.url,
                 }} />
                 <div className="p-3">
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold">
                         {t(
@@ -485,8 +422,13 @@ export function CharacterImageLibrary({
                       ))}
                     </div>
                   ) : null}
-                  <div className="mt-3 flex items-center gap-2">
-                    {canReadProduction && onSetUpChatContent ? <WorkspaceButton onClick={() => onSetUpChatContent({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {onCreateVideo && canReadProduction && usableLibraryVideoSource(asset) ? (
+                      <WorkspaceButton className="min-h-9 px-2 text-xs" onClick={() => onCreateVideo(asset.id)}>
+                        {t("Use for video")}
+                      </WorkspaceButton>
+                    ) : null}
+                    {canReadProduction && onSetUpChatContent ? <WorkspaceButton className="min-h-9 px-2 text-xs" onClick={() => onSetUpChatContent({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
                     {canArchive ? (
                       <>
                         <button

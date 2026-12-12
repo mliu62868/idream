@@ -109,9 +109,9 @@ export function CharacterPortfolioCard({
         visualProduction={item.visualProduction}
       />
       <div className="p-4 pb-3">
-        <div className="flex min-w-0 items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <h3
-            className="min-w-0 break-words text-base font-semibold text-[var(--ad-ink)]"
+            className="min-w-0 flex-[1_1_6rem] break-words text-base font-semibold text-[var(--ad-ink)]"
             title={item.name}
           >
             {item.name}
@@ -125,7 +125,7 @@ export function CharacterPortfolioCard({
             {t(state.label)}
           </span>
         </div>
-        <p className="mt-3 flex items-center gap-2 text-xs text-[var(--ad-text-muted)]">
+        <p className="mt-2 flex items-center gap-2 text-xs tabular-nums text-[var(--ad-text-muted)]">
           <ImageIcon aria-hidden="true" className="h-3.5 w-3.5" />
           <span>
             {[
@@ -187,12 +187,12 @@ export function CharacterPortfolioCard({
               className="flex min-h-8 min-w-0 flex-1 items-center justify-between gap-2 text-sm font-semibold text-[var(--ad-ink)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ad-ink)]"
               href={withCharacterRoster(primaryAction.deepLink, rosterQuery)}
             >
-              <span className="truncate">{t(actionCopy.label)}</span>
+              <span className="min-w-0 break-words leading-snug">{t(actionCopy.label)}</span>
               <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
             </Link>
           ) : (
             <p className="flex min-h-8 min-w-0 flex-1 items-center text-sm font-semibold text-[var(--ad-ink)]">
-              <span className="truncate">{t(actionCopy.label)}</span>
+              <span className="min-w-0 break-words leading-snug">{t(actionCopy.label)}</span>
             </p>
           )}
           {onQuickToggleServing && (item.serving.state === "live" || item.serving.state === "paused") ? (

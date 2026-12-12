@@ -35,9 +35,9 @@ export function UnpreparedCharacters() {
     finally { setBusy(false); }
   }
 
-  return <section className="mt-5 border-b border-[var(--ad-border)] pb-5">
-    <button disabled={busy} aria-expanded={open} className="min-h-11 text-sm font-semibold underline underline-offset-4" onClick={() => { setOpen(!open); if (!open) void load(search); }} type="button">{t("Shared characters awaiting preparation")}</button>
-    {open ? <div className="mt-3 space-y-4">
+  return <section className="contents">
+    <button disabled={busy} aria-expanded={open} className="min-h-9 text-xs font-medium text-[var(--ad-text-muted)] underline underline-offset-4 hover:text-[var(--ad-ink)]" onClick={() => { setOpen(!open); if (!open) void load(search); }} type="button">{t("Shared characters awaiting preparation")}</button>
+    {open ? <div className="order-last w-full space-y-4 rounded-lg border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4">
       <p className="text-sm text-[var(--ad-text-muted)]">{t("Earlier shared characters can continue here. Open a character to run automatic checks and prepare its publishing workspace.")}</p>
       <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); if (!busy) void load(search); }}>
         <input aria-label={t("Search characters awaiting preparation")} className={`${fieldClass} min-w-0 flex-1`} value={search} onChange={(event) => setSearch(event.target.value)} />

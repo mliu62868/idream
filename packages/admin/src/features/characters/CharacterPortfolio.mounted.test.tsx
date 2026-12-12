@@ -39,6 +39,7 @@ describe("Character list work queues and bulk actions", () => {
     document.body.append(container);
     root = createRoot(container);
     adminV2Operation.mockReset();
+    window.sessionStorage.clear();
     window.history.replaceState(null, "", "/admin/characters");
     pages = {
       default: [item("a", "Mira", "live"), item("b", "Nova", "paused")],
@@ -93,6 +94,34 @@ describe("Character list work queues and bulk actions", () => {
     ));
     await settle(() => container.textContent?.includes("Mira") === true);
   };
+
+  it("keeps the chosen layout when returning and clears combined filters in one step", async () => {
+    await render();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Table view"]')!.click());
+    await act(async () => root.render(null));
+    await render();
+    expect(container.querySelector("table")).not.toBeNull();
+    await act(async () => button("Live")!.click());
+    await act(async () => button("Generation failed")!.click());
+    await settle(() => container.textContent?.includes("Rae") === true);
+    expect(window.location.search).toContain("lifecycle=live");
+    expect(window.location.search).toContain("workQueue=recent_generation_failed");
+    await act(async () => button("Clear filters")!.click());
+    await settle(() => container.textContent?.includes("Mira") === true);
+    expect(window.location.search).toBe("");
+    expect(container.querySelector("table")).not.toBeNull();
+  });
+
+  it("replaces a failed portrait with an explicit missing-image state", async () => {
+    pages.default = [{
+      ...item("a", "Mira", "live"),
+      visualProduction: { ...baseItem.visualProduction, primaryImageSource: "live", primaryImageUrl: "/portrait.webp" },
+    }];
+    await render();
+    await act(async () => container.querySelector("article img")!.dispatchEvent(new Event("error")));
+    expect(container.querySelector("article img")).toBeNull();
+    expect(container.textContent).toContain("Portrait unavailable");
+  });
 
   it("shows exact view counts, excludes archived from All and queries a queue before paging", async () => {
     await render();

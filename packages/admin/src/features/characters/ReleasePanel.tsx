@@ -616,7 +616,7 @@ export function ReleasePanel({
   const servingActionDisabled = !permissions.publishRelease || Boolean(busy) || writesLocked;
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
       <div className="space-y-5">
         <ReleaseChangeSummary data={data} />
         <CharacterHandoffNotice data={data} />

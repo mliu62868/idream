@@ -40,8 +40,8 @@ export const CHARACTER_PORTFOLIO_SERVING_STATES = characterServingStateSchema.op
 // INVARIANT: 顺序即下拉顺序。默认值必须与契约的 .default() 一致，否则第一屏的 URL 会和
 //            后端的隐含排序对不上。
 export const CHARACTER_PORTFOLIO_SORT_LABELS: Record<CharacterPortfolioSort, string> = {
-  updated_desc: "Recently updated",
-  updated_asc: "Least recently updated",
+  updated_desc: "Latest edit",
+  updated_asc: "Oldest edit",
   created_desc: "Newest first",
   project_id_asc: "Character ID",
 };

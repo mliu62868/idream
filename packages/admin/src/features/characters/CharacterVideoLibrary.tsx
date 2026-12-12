@@ -16,8 +16,9 @@ import {
 import { WorkspaceButton, fieldClass } from "@/features/operations/WorkspaceUi";
 import { adminV2Operation } from "@/lib/admin-v2-operation";
 import { readActiveDurableMutationIntent } from "@/lib/durable-mutation-intent";
-import { createLatestRequestGate } from "@/lib/latest-request";
-import { ADMIN_WORKSPACE_REFRESH_EVENT } from "@/features/workspace-refresh";
+import { useAuthorityResource } from "@/lib/authority-resource";
+import { characterVideoSourceOptions, usableLibraryVideoSource } from "./character-video-sources";
+import { useCharacterLibraryAssets } from "./use-character-library-assets";
 import {
   CharacterVideoStudio,
   type RunCommittedMutation,
@@ -33,6 +34,7 @@ type CharacterVideoLibraryProps = {
   canImport: boolean;
   canCreate: boolean;
   canArchive: boolean;
+  initialSourceAssetId?: string;
   onCreateImage: () => void;
   /** Opens this video in the Chat media library tab. */
   onSetUpChatContent?: (source: CharacterChatLibrarySource) => void;
@@ -48,74 +50,76 @@ export function CharacterVideoLibrary({
   canImport,
   canCreate,
   canArchive,
+  initialSourceAssetId,
   onCreateImage,
   onSetUpChatContent,
   onProjectReload,
   runCommittedMutation,
 }: CharacterVideoLibraryProps) {
   const { t } = useAdminI18n();
-  const [assets, setAssets] = useState<ContentAsset[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const activeVideo = data.mediaOperations.operations.find((operation) =>
     operation.modality === "video" && operation.requestId &&
     ["pending", "queued", "running", "moderating_input", "moderating_output", "finalizing", "unknown"].includes(operation.status ?? "")
   );
   const [creatorOpen, setCreatorOpen] = useState(() => Boolean(
-    readActiveDurableMutationIntent({ scope: `character-video:create:${actorId}:${data.character.id}` }),
+    initialSourceAssetId || readActiveDurableMutationIntent({ scope: `character-video:create:${actorId}:${data.character.id}` }),
   ));
-  const showCreator = creatorOpen || Boolean(activeVideo);
+  // 恢复任务时展开制作区，任务结束后保留结果，直到运营手动关闭。
+  if (canReadProduction && activeVideo && !creatorOpen) setCreatorOpen(true);
+  const showCreator = canReadProduction && creatorOpen;
+  // 旧图不一定在详情的源图池里。地址栏只给出 ID，必须从所属角色的图库重新取得素材。
+  const lookupId = initialSourceAssetId && showCreator && canCreate &&
+    !characterVideoSourceOptions(data).some((source) => source.assetId === initialSourceAssetId)
+    ? initialSourceAssetId : "";
+  const librarySource = useAuthorityResource({
+    key: JSON.stringify([data.character.id, lookupId]),
+    enabled: Boolean(lookupId),
+    load: useCallback(async () => {
+      const result = await adminV2Operation("GET /api/v2/admin/characters/:id/image-sources", {
+        path: { id: data.character.id },
+        query: new URLSearchParams({ purpose: "character_library", search: lookupId }),
+      });
+      return result.items.find((asset) => asset.id === lookupId && usableLibraryVideoSource(asset)) ?? null;
+    }, [data.character.id, lookupId]),
+  }, { retainDataOnError: false });
+  const extraSource = lookupId ? librarySource.data : null;
+  const studioData = extraSource ? {
+    ...data,
+    visual: {
+      ...data.visual,
+      videoSources: [...data.visual.videoSources, {
+        mediaAssetId: extraSource.id,
+        available: true,
+        url: extraSource.url,
+        thumbnailUrl: extraSource.thumbnailUrl,
+      }],
+    },
+  } : data;
   const [error, setError] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [archiveSpec, setArchiveSpec] = useState<ConfirmSpec | null>(null);
   const archiveGeneration = useRef(0);
   useEffect(() => () => { archiveGeneration.current += 1; }, [canArchive]);
   if (archiveSpec && !canArchive) setArchiveSpec(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const requestGate = useRef(createLatestRequestGate());
 
-  const loadAssets = useCallback(async (cursor?: string) => {
-    if (!canRead) return;
-    const request = requestGate.current.begin();
-    setLoading(true);
-    setLoadError(null);
-    try {
+  const { assets, search, setSearch, loadAssets, loading, loadError, nextCursor } = useCharacterLibraryAssets(
+    canRead,
+    useCallback(async (term, cursor) => {
       const result = await apiGet<{ items: ContentAsset[]; nextCursor?: string | null }>(
         assetsListPath({
           mediaType: "video",
           targetId: data.character.id,
-          search: search.trim() || undefined,
+          search: term || undefined,
           cursor,
           limit: 25,
         }),
       );
-      if (request.isCurrent()) {
-        const items = result.items.filter((asset) => asset.platformStatus !== "archived");
-        setAssets(current => cursor ? [...current, ...items] : items);
-        setNextCursor(result.nextCursor ?? null);
-      }
-    } catch (cause) {
-      if (request.isCurrent()) setLoadError(cause instanceof Error ? cause.message : t("Character videos could not be loaded"));
-    } finally {
-      if (request.isCurrent()) setLoading(false);
-    }
-  }, [canRead, data.character.id, search, t]);
-
-  useEffect(() => {
-    if (!canRead) return;
-    const gate = requestGate.current;
-    const refresh = () => { void loadAssets(); };
-    const timer = window.setTimeout(() => void loadAssets(), 0);
-    window.addEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, refresh);
-    return () => {
-      gate.invalidate();
-      window.clearTimeout(timer);
-      window.removeEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, refresh);
-    };
-  }, [canRead, loadAssets]);
+      return { ...result, items: result.items.filter((asset) => asset.platformStatus !== "archived") };
+    }, [data.character.id]),
+    t("Character videos could not be loaded"),
+  );
 
   const refreshAfterProduction = useCallback(async () => {
     await onProjectReload();
@@ -130,7 +134,9 @@ export function CharacterVideoLibrary({
       setError(t("Video must be 100 MB or smaller"));
       return;
     }
-    if (file.type && !["video/mp4", "video/webm"].includes(file.type)) {
+    const extension = file.name.toLowerCase().match(/\.(mp4|webm)$/)?.[1];
+    const type = file.type || (extension ? `video/${extension}` : "");
+    if (!["video/mp4", "video/webm"].includes(type)) {
       setError(t("Choose an MP4 or WebM video"));
       return;
     }
@@ -139,7 +145,8 @@ export function CharacterVideoLibrary({
     setMessage(null);
     const form = new FormData();
     form.set("purpose", "character_video_library");
-    form.set("video", file, file.name);
+    // 空 MIME 经 multipart 传输会变成 application/octet-stream，服务端仍按实际字节校验。
+    form.set("video", file.type ? file : new File([file], file.name, { type, lastModified: file.lastModified }));
     try {
       await adminV2Operation(
         "POST /api/v2/admin/characters/:id/video-sources",
@@ -193,7 +200,8 @@ export function CharacterVideoLibrary({
     });
   }
 
-  if (!canRead) {
+  // 角色任务与完整视频库分别授权。发布者可查看任务，但不能发起制作。
+  if (!canRead && !canReadProduction) {
     return (
       <section className="rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-8">
         <Video className="h-6 w-6" />
@@ -204,50 +212,51 @@ export function CharacterVideoLibrary({
 
   const query = search.trim().toLowerCase();
   const visibleAssets = assets;
+  const readOnlyRuns = canReadProduction && !canCreate;
+  const ToggleIcon = showCreator ? X : readOnlyRuns ? Video : WandSparkles;
+  const toggleLabel = readOnlyRuns
+    ? t(showCreator ? "Close video tasks" : "View video tasks")
+    : t(showCreator ? "Close creator" : "Create video");
 
   return (
     <div className="space-y-5">
-      <section className="rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4 sm:p-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ad-text-muted)]">
-              {t("Character video library")}
-            </p>
-            <h3 className="mt-1 text-xl font-semibold">{t("All videos for {name}", { name: data.character.name })}</h3>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--ad-text-muted)]">
-              {t("Create videos here or import videos made elsewhere. No approval step is required.")}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <input
-              accept="video/mp4,video/webm,.mp4,.webm"
-              className="sr-only"
-              onChange={(event) => void upload(event)}
-              ref={inputRef}
-              type="file"
-            />
-            <WorkspaceButton disabled={!canImport || uploading} onClick={() => inputRef.current?.click()}>
-              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-              {t("Import video")}
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="min-w-0 flex-[1_1_14rem] break-words text-lg font-semibold">
+          {t(canRead ? "All videos for {name}" : "Character video", { name: data.preview.draft.name })}
+        </h3>
+        <div className="flex flex-wrap gap-2">
+          {canCreate || canImport ? (
+            <>
+              <input
+                accept="video/mp4,video/webm,.mp4,.webm"
+                aria-label={t("Import video")}
+                disabled={!canImport || uploading}
+                hidden
+                onChange={(event) => void upload(event)}
+                ref={inputRef}
+                type="file"
+              />
+              <WorkspaceButton disabled={!canImport || uploading} onClick={() => inputRef.current?.click()}>
+                {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                {t("Import video")}
+              </WorkspaceButton>
+            </>
+          ) : null}
+          {canReadProduction ? (
+            <WorkspaceButton
+              aria-expanded={showCreator}
+              disabled={Boolean(activeVideo)}
+              onClick={() => setCreatorOpen((open) => !open)}
+              tone={showCreator || readOnlyRuns ? "default" : "primary"}
+            >
+              <ToggleIcon className="h-4 w-4" />
+              {activeVideo ? t("Video generation in progress") : toggleLabel}
             </WorkspaceButton>
-            <WorkspaceButton disabled={!canCreate || !canReadProduction || Boolean(activeVideo)} onClick={() => setCreatorOpen((open) => !open)} tone="primary">
-              {showCreator ? <X className="h-4 w-4" /> : <WandSparkles className="h-4 w-4" />}
-              {t(activeVideo ? "Video generation in progress" : showCreator ? "Close creator" : "Create video")}
-            </WorkspaceButton>
-          </div>
+          ) : null}
         </div>
-        <label className="relative mt-5 block max-w-md">
-          <span className="sr-only">{t("Search videos")}</span>
-          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[var(--ad-text-muted)]" />
-          <input
-            className={`${fieldClass} pl-9`}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t("Search videos")}
-            value={search}
-          />
-        </label>
-      </section>
+      </div>
 
+      {!canRead && readOnlyRuns ? <p className="text-sm text-[var(--ad-text-muted)]">{t("No video library permission")}</p> : null}
       {error ? <p className="rounded-lg bg-[var(--ad-red-bg)] p-3 text-sm text-[var(--ad-red-text)]" role="alert">{t(error)}</p> : null}
       {message ? <p className="rounded-lg bg-[var(--ad-green-bg)] p-3 text-sm text-[var(--ad-green-text)]" role="status">{message}</p> : null}
       {loadError ? (
@@ -263,10 +272,17 @@ export function CharacterVideoLibrary({
       ) : null}
 
       {showCreator ? (
-        <section aria-label={t("Video creator")} className="rounded-xl border border-[var(--ad-border)] bg-black/[0.015] p-3 sm:p-4">
+        <section aria-label={t(readOnlyRuns ? "Video tasks" : "Video creator")} className="rounded-xl border border-[var(--ad-border)] bg-black/[0.015] p-3 sm:p-4">
+          {librarySource.error ? (
+            <div role="alert" className="mb-3 flex items-center gap-3 text-sm text-[var(--ad-red-text)]">
+              {t("Could not verify the video source")}
+              <WorkspaceButton onClick={() => void librarySource.refresh()}>{t("Retry")}</WorkspaceButton>
+            </div>
+          ) : null}
           <CharacterVideoStudio
             actorId={actorId}
-            data={data}
+            data={studioData}
+            initialSourceAssetId={initialSourceAssetId}
             onCreateImage={onCreateImage}
             onProjectReload={refreshAfterProduction}
             permissions={{ read: canReadProduction, create: canCreate }}
@@ -275,59 +291,75 @@ export function CharacterVideoLibrary({
         </section>
       ) : null}
 
-      <section aria-busy={loading} aria-label={t("Character video library")}>
-        {/* SPEC: Only a successful read can establish an empty library. */}
-        {loading && assets.length === 0 ? (
-          <div className="grid min-h-48 place-items-center rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)]">
-            <Loader2 className="h-5 w-5 animate-spin" />
-          </div>
-        ) : (loadError || activeVideo) && assets.length === 0 ? null : visibleAssets.length === 0 ? (
-          <div className="grid min-h-52 place-items-center rounded-xl border border-dashed border-[var(--ad-border)] bg-black/[0.015] p-8 text-center">
-            <div>
-              <Video className="mx-auto h-7 w-7 text-[var(--ad-text-muted)]" />
-              <h3 className="mt-3 font-semibold">{t(query ? "No matching videos" : "No videos yet")}</h3>
-              {query ? (
-                <WorkspaceButton className="mt-3" onClick={() => setSearch("")}>{t("Clear search")}</WorkspaceButton>
-              ) : (
-                <p className="mt-1 text-sm text-[var(--ad-text-muted)]">{t("Create or import the first video for this Character.")}</p>
-              )}
+      {canRead ? (
+        <section aria-busy={loading} aria-label={t("Character video library")}>
+          <label className="relative mb-3 block max-w-md">
+            <span className="sr-only">{t("Search videos")}</span>
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[var(--ad-text-muted)]" />
+            <input
+              className={`${fieldClass} pl-9`}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder={t("Search videos")}
+              value={search}
+            />
+          </label>
+          {/* SPEC: Only a successful read can establish an empty library. */}
+          {loading && assets.length === 0 ? (
+            <div className="grid min-h-48 place-items-center rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)]">
+              <Loader2 className="h-5 w-5 animate-spin" />
             </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {visibleAssets.map((asset) => (
-              <article className="overflow-hidden rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)]" key={asset.id}>
-                <video
-                  aria-label={t("Video for {name}", { name: data.character.name })}
-                  className="aspect-video w-full bg-black object-contain"
-                  controls
-                  poster={asset.thumbnailUrl && asset.thumbnailUrl !== asset.url ? asset.thumbnailUrl : undefined}
-                  preload="metadata"
-                  src={asset.url}
-                />
-                <div className="flex items-center justify-between gap-2 p-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold">{t(asset.sourceJob ? "Generated" : "Imported")}</p>
-                    <p className="mt-0.5 truncate text-[11px] text-[var(--ad-text-muted)]">{asset.id}</p>
+          ) : (loadError || activeVideo) && assets.length === 0 ? null : visibleAssets.length === 0 ? (
+            <div className="grid min-h-52 place-items-center rounded-xl border border-dashed border-[var(--ad-border)] bg-black/[0.015] p-8 text-center">
+              <div>
+                <Video className="mx-auto h-7 w-7 text-[var(--ad-text-muted)]" />
+                <h3 className="mt-3 font-semibold">{t(query ? "No matching videos" : "No videos yet")}</h3>
+                {query ? (
+                  <WorkspaceButton className="mt-3" onClick={() => setSearch("")}>{t("Clear search")}</WorkspaceButton>
+                ) : (
+                  <p className="mt-1 text-sm text-[var(--ad-text-muted)]">{t("Create or import the first video for this Character.")}</p>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {visibleAssets.map((asset) => (
+                <article className="overflow-hidden rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)]" key={asset.id}>
+                  <video
+                    aria-label={t("Video for {name}", { name: data.character.name })}
+                    className="aspect-video w-full bg-black object-contain"
+                    controls
+                    poster={asset.thumbnailUrl && asset.thumbnailUrl !== asset.url ? asset.thumbnailUrl : undefined}
+                    preload="metadata"
+                    src={asset.url}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3">
+                    <div className="min-w-0 flex-[1_1_5rem]">
+                      <p className="text-sm font-semibold">{t(asset.sourceJob ? "Generated" : "Imported")}</p>
+                      <p className="mt-0.5 truncate text-[11px] text-[var(--ad-text-muted)]">{asset.id}</p>
+                    </div>
+                    {canReadProduction && onSetUpChatContent ? <WorkspaceButton onClick={() => onSetUpChatContent({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
+                    {canArchive ? (
+                      <button
+                        aria-label={t("Remove video from library")}
+                        className="grid min-h-10 min-w-10 place-items-center rounded-md text-[var(--ad-text-muted)] hover:bg-[var(--ad-red-bg)] hover:text-[var(--ad-red-text)]"
+                        onClick={() => requestArchive(asset)}
+                        type="button"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    ) : null}
                   </div>
-                  {canReadProduction && onSetUpChatContent ? <WorkspaceButton onClick={() => onSetUpChatContent({ id: asset.id, url: asset.url, thumbnailUrl: asset.thumbnailUrl ?? null })}>{t("Set up chat content")}</WorkspaceButton> : null}
-                  {canArchive ? (
-                    <button
-                      aria-label={t("Remove video from library")}
-                      className="grid min-h-10 min-w-10 place-items-center rounded-md text-[var(--ad-text-muted)] hover:bg-[var(--ad-red-bg)] hover:text-[var(--ad-red-text)]"
-                      onClick={() => requestArchive(asset)}
-                      type="button"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  ) : null}
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-        {nextCursor ? <WorkspaceButton className="mt-4" disabled={loading} onClick={() => void loadAssets(nextCursor)}>{t("Load more videos")}</WorkspaceButton> : null}
-      </section>
+                </article>
+              ))}
+            </div>
+          )}
+          {nextCursor ? <WorkspaceButton className="mt-4" disabled={loading} onClick={() => void loadAssets(nextCursor)}>{t("Load more videos")}</WorkspaceButton> : null}
+        </section>
+      ) : (
+        <p className="text-sm text-[var(--ad-text-muted)]">
+          {t(canCreate ? "You can create videos here. Browsing the full video library requires separate access." : "No video library permission")}
+        </p>
+      )}
       {archiveSpec ? <ConfirmDialog onClose={() => setArchiveSpec(current => current === archiveSpec ? null : current)} spec={archiveSpec} /> : null}
     </div>
   );

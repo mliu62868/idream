@@ -388,6 +388,62 @@ describe("CharacterVoicePanel voice identity controls", () => {
       .toBe("data:audio/wav;base64,AAAA");
   });
 
+  it("keeps live audio for comparison and replays a voice without rendering twice", async () => {
+    adminV2Request.mockResolvedValue({ contentType: "audio/wav", audioBase64: "AAAA" });
+    const data = pocketWorkspace();
+    await render(data);
+    const play = (name: string) => act(async () => {
+      container.querySelector<HTMLButtonElement>(`button[aria-label="Preview ${name}"]`)?.click();
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="voice-control-room"] button')?.click());
+    const live = container.querySelector('audio[aria-label="System voice preview"]');
+    expect(live).not.toBeNull();
+    await play("Anna");
+    await play("Vera");
+    await play("Anna");
+    expect(adminV2Request).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('audio[aria-label="System voice preview"]')).toBe(live);
+    expect(container.querySelector('audio[aria-label="Preview Anna"]')).not.toBeNull();
+    await typeInto("#character-pocket-preset-preview-script", "A different line.");
+    expect(container.querySelector('audio[aria-label="Preview Anna"]')).toBeNull();
+    await play("Anna");
+    expect(adminV2Request).toHaveBeenCalledTimes(4);
+    data.voice.systemDefaults = { ...data.voice.systemDefaults, settingVersion: 2 };
+    await render(data);
+    expect(container.querySelector('audio[aria-label="Preview Anna"]')).toBeNull();
+    expect(container.querySelector('audio[aria-label="System voice preview"]')).toBeNull();
+    await play("Anna");
+    expect(adminV2Request).toHaveBeenCalledTimes(5);
+  });
+
+  it("does not autoplay after switching the editor away and back mid-render", async () => {
+    let finish: (result: unknown) => void = () => {};
+    adminV2Request.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await render(pocketWorkspace());
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Preview Anna"]')?.click();
+    });
+    await chooseModel("voice-model-clone");
+    await chooseModel("voice-model-official");
+    await act(async () => finish({ contentType: "audio/wav", audioBase64: "AAAA" }));
+    expect(container.querySelector('audio[aria-label="Preview Anna"]')).toBeNull();
+  });
+
+  it("allows preview-only operators to compare scripts without creating a candidate", async () => {
+    adminV2Request.mockResolvedValue({ contentType: "audio/wav", audioBase64: "AAAA" });
+    await render(pocketWorkspace(), { canWrite: false, canActivate: false });
+    await typeInto("#character-pocket-preset-preview-script", "Hi");
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Preview Anna"]')?.disabled).toBe(true);
+    expect(container.textContent).toContain("Enter at least 3 characters for the preview.");
+    await typeInto("#character-pocket-preset-preview-script", "How was your day?");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Preview Anna"]')?.click();
+    });
+    expect(adminV2Request.mock.calls[0]?.[1]?.body?.text).toBe("How was your day?");
+    expect(button("Submit as candidate")?.disabled).toBe(true);
+    expect(adminV2Request).toHaveBeenCalledTimes(1);
+  });
+
   it("auditions Pocket voices independently of the IndexTTS system default", async () => {
     adminV2Request.mockResolvedValue({ contentType: "audio/wav", audioBase64: "AAAA" });
     await render(mingWorkspace());
@@ -616,7 +672,7 @@ describe("CharacterVoicePanel voice identity controls", () => {
     expect(container.textContent).toContain("Voice changed. New chat speech now uses Anna.");
   });
 
-  it("settles a replayed creation only after its exact profile is known to be archived", async () => {
+  it.each(["in history", "beyond history"])("settles a replayed creation when its replaced profile is %s", async (where) => {
     let creates = 0;
     const sampleText = "Hello, I’m Mira. It’s good to hear from you.";
     const archived = { ...createdPocketProfile, id: "anna-archived", sampleText, status: "archived" as const };
@@ -625,7 +681,7 @@ describe("CharacterVoicePanel voice identity controls", () => {
         creates += 1;
         if (creates === 1) throw new Error("Candidate acknowledgement lost");
         return {
-          profile: creates === 2 ? { ...archived, status: "candidate" } : { ...createdPocketProfile, id: "anna-new", sampleText },
+          profile: creates === 2 ? { ...archived, status: "candidate" } : { ...createdPocketProfile, id: "anna-new", version: 24, sampleText },
           replacedCandidateProfileId: null, replayed: creates === 2,
         };
       }
@@ -636,7 +692,15 @@ describe("CharacterVoicePanel voice identity controls", () => {
     await act(async () => button("Use as character voice")?.click());
     await act(async () => root.render(null));
     const afterReplacement = pocketWorkspace();
-    afterReplacement.voice.history = [archived];
+    if (where === "in history") {
+      afterReplacement.voice.history = [archived];
+    } else {
+      const newer = Array.from({ length: 20 }, (_, index) => ({
+        ...archived, id: `later-${index}`, version: 23 - index,
+      }));
+      afterReplacement.voice.candidateProfile = { ...newer[0]!, status: "candidate" };
+      afterReplacement.voice.history = [afterReplacement.voice.candidateProfile, ...newer.slice(1)];
+    }
     await render(afterReplacement);
     await chooseOfficialVoice("anna");
     await act(async () => button("Use as character voice")?.click());
@@ -650,6 +714,28 @@ describe("CharacterVoicePanel voice identity controls", () => {
     expect(createCalls[2]?.[1]?.idempotencyKey).not.toBe(createCalls[0]?.[1]?.idempotencyKey);
     expect(adminV2Request.mock.calls.filter(([path]) => path.endsWith("/activate"))).toHaveLength(1);
     expect(adminV2Request.mock.calls.at(-1)?.[0]).toContain("/anna-new/activate");
+  });
+
+  it("stops retrying a prepared activation after its profile falls out of history", async () => {
+    const fresh = { ...createdPocketProfile, id: "anna-new", version: 25 };
+    adminV2Request.mockResolvedValueOnce({ profile: createdPocketProfile, replayed: false })
+      .mockRejectedValueOnce(new Error("Activation acknowledgement lost"))
+      .mockResolvedValueOnce({ profile: fresh, replayed: false })
+      .mockResolvedValueOnce({ profile: { ...fresh, status: "active" }, replayed: false });
+    await render(pocketWorkspace());
+    await chooseOfficialVoice("anna");
+    await act(async () => button("Use as character voice")?.click());
+    expect(container.textContent).toContain("Activation acknowledgement lost");
+
+    const later = pocketWorkspace();
+    later.voice.history = Array.from({ length: 20 }, (_, index) => ({
+      ...createdPocketProfile, id: `retired-${index}`, version: 24 - index, status: "archived",
+    }));
+    await render(later);
+    await act(async () => button("Use as character voice")?.click());
+    expect(adminV2Request.mock.calls[2]?.[0]).toMatch(/\/voice-presets$/);
+    expect(adminV2Request.mock.calls[2]?.[1]?.idempotencyKey).not.toBe(adminV2Request.mock.calls[0]?.[1]?.idempotencyKey);
+    expect(adminV2Request.mock.calls[3]?.[0]).toContain("/anna-new/activate");
   });
 
   it("recognizes an activation that committed before its acknowledgement was lost", async () => {
@@ -872,6 +958,42 @@ describe("CharacterVoicePanel voice identity controls", () => {
     expect(container.textContent).toContain("Voice changed. New chat speech now uses Anna.");
   });
 
+  it("defers activation after a failed candidate refresh and resumes without another render", async () => {
+    adminV2Request.mockImplementation(async (path: string) => path.endsWith("/voice-presets")
+      ? { profile: createdPocketProfile, replacedCandidateProfileId: null, replayed: false }
+      : { profile: { ...createdPocketProfile, status: "active" }, replacedActiveProfileId: null, replayed: false });
+    const stale: typeof runCommittedMutation = async (input) => ({
+      result: await input.commit(),
+      refreshed: false,
+    });
+    const data = pocketWorkspace();
+    await render(data, {}, stale);
+    await chooseOfficialVoice("anna");
+    await act(async () => button("Use as character voice")?.click());
+    expect(adminV2Request).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("Voice changed.");
+    data.voice.candidateProfile = createdPocketProfile;
+    data.voice.candidateRuntimeStatus = "ready";
+    await render(data);
+    await act(async () => button("Use as character voice")?.click());
+    expect(adminV2Request.mock.calls.map(([path]) => path)).toEqual([
+      "/api/v2/admin/characters/character-pocket-1/voice-presets",
+      "/api/v2/admin/characters/character-pocket-1/voice-profiles/voice-pocket-anna/activate",
+    ]);
+    expect(container.textContent).toContain("Voice changed.");
+  });
+
+  it("leaves recovery to the workspace when activation committed but readback failed", async () => {
+    adminV2Request.mockResolvedValue({ profile: activeProfile, replacedActiveProfileId: null, replayed: false });
+    await render(withCandidate(), {}, async (input) => ({
+      result: await input.commit(),
+      refreshed: false,
+    }));
+    await act(async () => button("Activate voice")?.click());
+    expect(adminV2Request).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("The selected voice is now active.");
+  });
+
   it("only submits a candidate when the operator cannot publish", async () => {
     adminV2Request.mockResolvedValue({
       profile: createdPocketProfile,
@@ -888,6 +1010,63 @@ describe("CharacterVoicePanel voice identity controls", () => {
     expect(container.textContent).toContain("teammate with publish permission");
   });
 
+  it("compares saved takes, reuses the previous script and names the actual live model", async () => {
+    const data = withCandidate();
+    data.voice.runtimeModel = "indextts-2.5-mlx-8bit";
+    data.voice.activeProfile = { ...activeProfile, model: "breeze-tts-2-mlx-8bit", sampleText: "Please come in." };
+    data.voice.history = [
+      activeProfile,
+      candidateProfile,
+      { ...activeProfile, id: "voice-old", version: 1, status: "archived", preview: { ...activeProfile.preview, url: "/old.wav" } },
+    ];
+    await render(data);
+    expect(container.querySelector('[data-testid="voice-control-room"]')?.textContent).toContain("Breeze TTS 2");
+    expect(container.textContent).toContain("move candidate v3 to voice history");
+    expect(container.querySelector('audio[aria-label="Voice history preview v1"]')?.getAttribute("src")).toBe("/old.wav");
+    const active = container.querySelector<HTMLAudioElement>('audio[aria-label="Active character voice preview"]')!;
+    const candidate = container.querySelector<HTMLAudioElement>('audio[aria-label="Candidate voice preview"]')!;
+    const pause = vi.spyOn(active, "pause");
+    Object.defineProperty(active, "paused", { configurable: true, value: false });
+    await act(async () => { candidate.dispatchEvent(new Event("play")); });
+    expect(pause).toHaveBeenCalledOnce();
+    const script = () => container.querySelector<HTMLTextAreaElement>("#character-voice-preview-script")?.value;
+    await act(async () => button("Use live script")?.click());
+    expect(script()).toBe("Please come in.");
+    await act(async () => button("Use candidate script")?.click());
+    expect(script()).toBe(candidateProfile.sampleText);
+    expect(adminV2Request).not.toHaveBeenCalled();
+  });
+
+  it("prechecks references, retains a valid file across editors and releases the local preview", async () => {
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:recording");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    await render(pocketWorkspace());
+    await chooseModel("voice-model-clone");
+    await typeInto("#character-voice-reference-transcript", "My recording.");
+    const selectFile = (file: File) => act(async () => {
+      const input = container.querySelector<HTMLInputElement>("#character-voice-reference")!;
+      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await selectFile(new File(["tiny"], "invalid.wav"));
+    expect(button("Clone and render preview")?.disabled).toBe(true);
+    expect(container.textContent).toContain("between 1 KB and 15 MB");
+    expect(create).not.toHaveBeenCalled();
+    const file = new File([new Uint8Array(1_024)], "test.wav", { type: "audio/wav" });
+    await selectFile(file);
+    expect(create).toHaveBeenCalledWith(file);
+    expect(container.querySelector('audio[aria-label="Reference recording preview"]')?.getAttribute("src")).toBe("blob:recording");
+    expect(button("Clone and render preview")?.disabled).toBe(false);
+    await chooseModel("voice-model-official");
+    expect(revoke).toHaveBeenCalledWith("blob:recording");
+    await chooseModel("voice-model-clone");
+    expect(button("Clone and render preview")?.disabled).toBe(false);
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove recording"]')?.click());
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(button("Clone and render preview")?.disabled).toBe(true);
+    expect(adminV2Request).not.toHaveBeenCalled();
+  });
+
   it("sends the authored delivery settings with the voice clone reference", async () => {
     adminV2Request.mockResolvedValue({
       profile: candidateProfile,
@@ -895,7 +1074,7 @@ describe("CharacterVoicePanel voice identity controls", () => {
       replayed: false,
     });
     await render();
-    const file = new File(["reference-audio"], "mira-reference.wav", {
+    const file = new File([new Uint8Array(1_024)], "mira-reference.wav", {
       type: "audio/wav",
     });
     const audioInput = container.querySelector<HTMLInputElement>(

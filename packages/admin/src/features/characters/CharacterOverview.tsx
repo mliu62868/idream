@@ -4,8 +4,12 @@ import { useAdminI18n } from "@/components/admin/i18n";
 import Link from "next/link";
 import Image from "next/image";
 import type { CharacterWorkspaceDetail } from "@idream/shared/admin";
-import { ShieldAlert } from "lucide-react";
+import { ArrowRight, AudioLines, Check, CircleAlert, ImageIcon, ShieldAlert, Video } from "lucide-react";
 import { useMemo } from "react";
+import { characterAssetPurposes, purposeConfig } from "./character-asset-studio-authority";
+import { characterVideoSourceOptions } from "./character-video-sources";
+import { useCharacterWorkspaceActions } from "./character-workspace-actions";
+import { characterLiveVoiceName } from "./ImmediateChangesNotice";
 import { CharacterDistributionCard } from "./CharacterDistributionCard";
 import { soulDraftFromWorkspace, visualFormFromWorkspace } from "./CharacterSoulPanel";
 import { cn } from "@/lib/utils";
@@ -55,7 +59,7 @@ const CHARACTER_JOURNEY_STEP_LABELS: Record<
 > = {
   visual_identity: "Appearance & identity",
   image_assets: "Image assets",
-  preview: "Preview",
+  preview: "Launch preview",
   release: "Release",
   live_monitor: "Live monitoring",
 };
@@ -85,6 +89,9 @@ export function CharacterOverview({
   data: CharacterWorkspaceDetail;
 }) {
   const { t } = useAdminI18n();
+  const permissions = useCharacterWorkspaceActions()?.permissions;
+  const href = `/admin/characters/${encodeURIComponent(data.character.id)}?tab=`;
+  const sources = characterVideoSourceOptions(data);
   const recentAssets = useMemo(() => characterRecentAssets(data), [data]);
   // SPEC: 资料区显示正在编辑的草稿，与标题里的名字同源；是否已上线看头部「草稿」状态。
   // INTENT: 这里曾读 Character 行，而那一行只在发布时才更新，改完人设后标题是新名字、
@@ -99,15 +106,18 @@ export function CharacterOverview({
   const notLiveReasons = characterNotLiveReasons(data);
   return (
     <div className="flex flex-col gap-5">
-      <section className="border-b border-[var(--ad-border)] pb-8">
-        <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.9fr)] xl:divide-x xl:divide-[var(--ad-border)]">
-          <div>
-            <h3 className="text-lg font-semibold">{t("Character profile")}</h3>
-            <dl className="mt-5 grid grid-cols-2 content-start gap-x-8 gap-y-5">
+      <section className="border-b border-[var(--ad-border)] pb-5">
+        <div className="grid gap-5 lg:grid-cols-2">
+          <div className="min-w-0 rounded-lg border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-semibold">{t("Character profile")}</h3>
+              <Link className="text-xs font-semibold underline underline-offset-4" href={href + "soul"}>{t("Persona")}</Link>
+            </div>
+            <dl className="mt-3 grid grid-cols-3 content-start gap-3">
               {characterDetails.map((detail) => (
                 <div
                   className={
-                    detail.label === "Short description" ? "sm:col-span-2" : undefined
+                    detail.label === "Short description" ? "col-span-3" : undefined
                   }
                   key={detail.label}
                 >
@@ -120,9 +130,7 @@ export function CharacterOverview({
                 </div>
               ))}
             </dl>
-          </div>
-          <div className="xl:pl-8">
-            <h3 className="text-sm font-semibold">{t("Production progress")}</h3>
+            <h3 className="mt-4 border-t border-[var(--ad-border)] pt-4 text-sm font-semibold">{t("Production progress")}</h3>
             <ol aria-label={t("Production progress")} className="mt-3 flex flex-wrap gap-1.5 text-xs">
               {data.journey.steps.map((step) => (
                 <li key={step.code}>
@@ -137,8 +145,11 @@ export function CharacterOverview({
                             ? "bg-[var(--ad-green-bg)] text-[var(--ad-green-text)]"
                             : "bg-[var(--ad-surface-subtle)] text-[var(--ad-text-muted)]",
                     )}
+                    aria-current={step.state === "current" ? "step" : undefined}
                     href={step.deepLink}
                   >
+                    {step.state === "complete" ? <Check aria-hidden="true" className="mr-1 h-3 w-3" /> : null}
+                    {step.state === "blocked" ? <CircleAlert aria-hidden="true" className="mr-1 h-3 w-3" /> : null}
                     {t(CHARACTER_JOURNEY_STEP_LABELS[step.code])}
                   </Link>
                 </li>
@@ -174,7 +185,60 @@ export function CharacterOverview({
                 )}
               </p>
             ) : null}
-            <div className="mt-7 flex items-center justify-between gap-3">
+          </div>
+          <div className="min-w-0 rounded-lg border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4">
+            {permissions?.readImages ? (
+              <>
+                <h3 className="text-base font-semibold">{t("Draft display images")}</h3>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {characterAssetPurposes.map((purpose) => {
+                    const slot = data.preview.draft.assetPack[purpose];
+                    const ready = slot.status === "available";
+                    return (
+                      <Link
+                        className="min-w-0 text-xs hover:underline"
+                        href={href + "assets#character-image-placement-" + purpose}
+                        key={purpose}
+                      >
+                        <div className="relative mb-2 grid aspect-[5/4] place-items-center overflow-hidden rounded-md bg-[var(--ad-surface-subtle)]">
+                          {slot.imageUrl ? (
+                            <Image alt="" className="object-cover" fill sizes="160px" src={slot.imageUrl} unoptimized />
+                          ) : <ImageIcon aria-hidden="true" className="h-5 w-5 text-[var(--ad-text-muted)]" />}
+                        </div>
+                        <span className="block font-semibold">{t(purposeConfig[purpose].label)}</span>
+                        <span className={ready ? "text-[var(--ad-green-text)]" : "text-[var(--ad-yellow-text)]"}>
+                          {t(ready ? "Selected" : "Missing")}
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null}
+            <div className="mt-3 divide-y divide-[var(--ad-border)] border-y border-[var(--ad-border)]">
+              {permissions?.readVideos || (permissions?.createAssets && permissions.readProduction) ? (
+                <Link className="flex min-h-12 items-center gap-2 py-2 text-sm hover:underline" href={href + "video"}>
+                  <Video aria-hidden="true" className="h-4 w-4 shrink-0" />
+                  <strong>{t("Videos")}</strong>
+                  <span className="ml-auto text-right text-xs text-[var(--ad-text-muted)]">
+                    {sources.length === 0
+                      ? t("Make or import an image first")
+                      : t(sources.length === 1 ? "1 usable source image" : "{count} usable source images", { count: sources.length })}
+                  </span>
+                  <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
+                </Link>
+              ) : null}
+              <Link className="flex min-h-12 items-center gap-2 py-2 text-sm hover:underline" href={href + "voice"}>
+                <AudioLines aria-hidden="true" className="h-4 w-4 shrink-0" />
+                <strong>{t("Voice")}</strong>
+                <span className="ml-auto min-w-0 break-words text-right text-xs text-[var(--ad-text-muted)]">
+                  {characterLiveVoiceName(data.voice, t)}
+                  {data.voice.candidateProfile ? <span className="block text-[var(--ad-blue-text)]">{t("Voice candidate ready")}</span> : null}
+                </span>
+                <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
+              </Link>
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-3">
               <h3 className="text-sm font-semibold">{t("Recent assets")}</h3>
               {/* SPEC: 角色素材不离开角色上下文；图库、生成与导入都在角色的 Images 中。 */}
               <Link
@@ -185,14 +249,15 @@ export function CharacterOverview({
               </Link>
             </div>
             {recentAssets.length > 0 ? (
-              <div className="mt-3 grid grid-cols-3 gap-2">
+              <div className="mt-2 flex gap-2">
                 {recentAssets.map((asset) => (
                   <Image
                     alt=""
-                    className="aspect-square w-full rounded-md object-cover"
+                    className="h-14 w-14 rounded-md object-cover"
                     height={160}
                     key={asset.id}
                     loading="eager"
+                    onError={(event) => { event.currentTarget.hidden = true; }}
                     src={asset.url}
                     unoptimized
                     width={160}

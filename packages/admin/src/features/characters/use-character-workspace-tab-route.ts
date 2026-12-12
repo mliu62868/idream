@@ -32,22 +32,30 @@ export function useCharacterWorkspaceTabRoute({
   id,
   data,
   journal,
+  reloadForRelease,
 }: {
   id: string;
   data: CharacterWorkspaceDetail | null;
   journal: Pick<ReturnType<typeof createCharacterCommandJournal>, "getSnapshot" | "hasPersistedCommand">;
+  reloadForRelease?: () => Promise<CharacterWorkspaceDetail>;
 }) {
   // INVARIANT: 初值不许读地址栏或 journal 快照 —— 服务端得出 "project"、客户端首帧
   // 得出 URL 里的 tab，两边分叉就是 hydration mismatch。真实 tab 在挂载 effect 里对齐。
   const [tab, setTab] = useState<Tab>("project");
   const [locationHash, setLocationHash] = useState("");
+  const tabRef = useRef(tab);
+  // 切入发布页时，交接和草稿可能已被同事更新。与切页同时开始回读，避免发布按钮先可用再失焦。
+  // 首次载入和命令恢复自带权威读取，只处理用户导航。
+  const reviewIfEnteringRelease = useCallback((next: Tab) => {
+    if (next === "release" && tabRef.current !== next) void reloadForRelease?.().catch(() => undefined);
+  }, [reloadForRelease]);
   const navigateToWorkspaceTab = useCallback((next: Tab, options: WorkspaceUrlOptions) => {
+    if (options?.mode === "push") reviewIfEnteringRelease(next);
     setTab(next);
     setLocationHash(options?.hash ?? "");
     setCharacterWorkspaceTabUrl(next, options);
-  }, []);
+  }, [reviewIfEnteringRelease]);
   const [returnQuery, setReturnQuery] = useState<string | null>(null);
-  const tabRef = useRef(tab);
   const activeCommand = data?.activeCommand;
 
   useEffect(() => {
@@ -71,6 +79,15 @@ export function useCharacterWorkspaceTabRoute({
   }, []);
   useEffect(() => {
     const targetId = locationHash.replace(/^#/, "");
+    // 从长图库底部跳转，浏览器默认会保留旧的滚动位置。
+    if ((tab === "video" && targetId.startsWith("videoSource=")) || (tab === "chat" && targetId.startsWith("chatSource="))) {
+      const frame = window.requestAnimationFrame(() => {
+        const panel = document.getElementById(`character-panel-${tab}`);
+        panel?.scrollIntoView?.({ block: "start" });
+        panel?.focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
     const isVisualTarget = tab === "visual" && [
         "visual-production-readiness",
         "visual-identity-version",
@@ -81,7 +98,7 @@ export function useCharacterWorkspaceTabRoute({
     if (!isVisualTarget && !isImagePlacement) return;
     const frame = window.requestAnimationFrame(() => {
       const target = document.getElementById(targetId);
-      target?.scrollIntoView({ block: "start" });
+      target?.scrollIntoView?.({ block: "start" });
       const focusTarget = target?.hasAttribute("tabindex")
         ? target
         : target?.querySelector<HTMLElement>(isVisualTarget ? "summary" : "button:not([disabled])");
@@ -92,10 +109,12 @@ export function useCharacterWorkspaceTabRoute({
   useEffect(() => {
     const restoreTab = () => {
       if (journal.getSnapshot().writesLocked || activeCommand) {
-        navigateToWorkspaceTab(tabRef.current, { mode: "replace" });
+        navigateToWorkspaceTab(tabRef.current, { mode: "replace", hash: locationHash });
         return;
       }
-      setTab(characterWorkspaceTabFromSearch(window.location.search));
+      const next = characterWorkspaceTabFromSearch(window.location.search);
+      reviewIfEnteringRelease(next);
+      setTab(next);
       setLocationHash(window.location.hash);
     };
     const syncHash = () => setLocationHash(window.location.hash);
@@ -105,10 +124,12 @@ export function useCharacterWorkspaceTabRoute({
       window.removeEventListener("popstate", restoreTab);
       window.removeEventListener("hashchange", syncHash);
     };
-  }, [activeCommand, id, journal, navigateToWorkspaceTab]);
+  }, [activeCommand, id, journal, locationHash, navigateToWorkspaceTab, reviewIfEnteringRelease]);
 
   const selectTab = (next: Tab, targetHash?: string) => {
-    if ((journal.getSnapshot().writesLocked || activeCommand) && next !== tab) return;
+    if (journal.getSnapshot().writesLocked || activeCommand) return;
+    // 再点当前页签时保留从图库带来的源素材，避免重建编辑器丢失尚未提交的描述。
+    if (next === tab && !targetHash && (tab === "video" || tab === "chat")) return;
     navigateToWorkspaceTab(next, { ...(targetHash ? { hash: targetHash } : {}), mode: "push" });
   };
   const onWorkspaceLinkClick = (event: ReactMouseEvent<HTMLElement>) => {

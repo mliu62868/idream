@@ -31,34 +31,29 @@ export function ImmediateChangesNotice({ data }: { data: CharacterWorkspaceDetai
   const liveProvider = voice.activeProfile?.provider ?? voice.systemDefaults.provider;
   const linkClass = "font-semibold text-[var(--ad-ink)] underline";
   // INTENT: 从未上线的草稿没有「线上」可言；说「已在线上生效」会让演示/运营误以为角色已对客户可见。
-  const customersCanSee = data.serving?.state === "live" || data.serving?.state === "paused";
+  const customersCanSee = data.serving?.state === "live";
   return (
     <section
       aria-labelledby="immediate-changes-title"
-      className="rounded-lg border border-[var(--ad-yellow-text)]/30 bg-[var(--ad-yellow-bg)]/40 p-4 text-sm"
+      className="rounded-lg border border-[var(--ad-yellow-text)]/30 bg-[var(--ad-yellow-bg)]/40 px-4 py-3 text-sm"
       data-testid="immediate-changes-notice"
     >
-      <h3 className="font-semibold" id="immediate-changes-title">{t(customersCanSee ? "Live without a Release" : "Changes outside a Release")}</h3>
-      <p className="mt-1 text-xs leading-5 text-[var(--ad-text-muted)]">
-        {customersCanSee
-          ? t("Publishing does not include these changes. They are already live: {effect}", { effect: t(CHARACTER_IMMEDIATE_EFFECT_COPY) })
-          : t("Publishing does not include these changes. {effect}", { effect: t(CHARACTER_IMMEDIATE_EFFECT_COPY) })}
-      </p>
-      <dl className="mt-3 grid gap-3 sm:grid-cols-2">
+      <h3 className="font-semibold" id="immediate-changes-title">{t(customersCanSee ? "Settings that take effect immediately" : "Changes outside a Release")}</h3>
+      <dl className="mt-2 grid gap-3 sm:grid-cols-2">
         {/* INVARIANT: dl > div 里只能直接放 dt / dd（WCAG definition-list），图标放进 dt。 */}
         <div className="min-w-0">
           <dt className="flex items-center gap-2 text-xs text-[var(--ad-text-muted)]">
             <AudioLines aria-hidden="true" className="h-4 w-4 shrink-0" />
             {t("Current live voice")}
           </dt>
-          <dd className="mt-0.5 pl-6">
+          <dd className="mt-0.5 break-words pl-6">
             <strong className="font-semibold" data-testid="immediate-changes-live-voice">{characterLiveVoiceName(voice, t)}</strong>
             <span className="text-[var(--ad-text-muted)]">
               {" · "}{voiceProviderLabel(liveProvider, voice.activeProfile?.model ?? (liveProvider === voice.provider ? voice.runtimeModel : null))}
               {" · "}{voice.authoritySource === "character_clone" ? t("Character override") : t("System inheritance")}
             </span>
             <span className="mt-1 block text-xs text-[var(--ad-text-muted)]">
-              {t("Activating a voice or switching back to the system default changes it right away.")}{" "}
+              {t(CHARACTER_IMMEDIATE_EFFECT_COPY)}{" "}
               <Link className={linkClass} href={characterWorkspaceTabHref(data.character.id, "voice")}>{t("Open Voice")}</Link>
               {voice.authoritySource === "system_default" ? (
                 <>
@@ -74,7 +69,7 @@ export function ImmediateChangesNotice({ data }: { data: CharacterWorkspaceDetai
             <MessageCircle aria-hidden="true" className="h-4 w-4 shrink-0" />
             {t("Chat media")}
           </dt>
-          <dd className="mt-0.5 pl-6">
+          <dd className="mt-0.5 break-words pl-6">
             {t("Use in chat and Withdraw from chat change what live chats can send right away.")}
             <span className="mt-1 block text-xs">
               <Link className={linkClass} href={characterWorkspaceTabHref(data.character.id, "chat")}>{t("Open chat media library")}</Link>

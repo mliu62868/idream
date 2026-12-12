@@ -437,6 +437,75 @@ describe("Character Asset Studio bootstrap route projection", () => {
       await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="generate-missing-images"] button')?.click());
     };
 
+    it("keeps a separate brief for each composition and does not charge for switching", async () => {
+      await renderStudio("operator-compose");
+      const choose = async (purpose: string) => {
+        const button = container.querySelector<HTMLButtonElement>(`[aria-label="Choose a composition"] button[value="${purpose}"]`);
+        expect(button?.disabled).toBe(false);
+        await act(async () => button!.click());
+        await waitUntil(() => container.querySelector(`button[value="${purpose}"][aria-pressed=true]`) !== null &&
+          [...container.querySelectorAll("button")].some((item) => item.textContent?.includes("Generate 1 ") && !item.disabled));
+      };
+      const brief = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label*="creative brief"]')!;
+      await act(async () => setTextAreaValue(brief(), "A wider view of the greenhouse."));
+      await choose("character_chat");
+      expect(brief().value).not.toContain("greenhouse");
+      await act(async () => setTextAreaValue(brief(), "At the café counter."));
+      await choose("character_cover");
+      await choose("character_hero");
+      expect(brief().value).toBe("A wider view of the greenhouse.");
+      await choose("character_chat");
+      expect(brief().value).toBe("At the café counter.");
+      expect(adminV2Request.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+    });
+
+    it("continues from a chat image to a missing hero and only hands available images to video", async () => {
+      const onCreateVideo = vi.fn();
+      const onContinue = vi.fn();
+      const run = {
+        ...runDetail("chat-run", "character_chat"),
+        executionOutcome: "succeeded",
+        items: [{ id: "chat-item", ordinal: 0, executionState: "ready", status: "generated",
+          asset: { id: "chat-image", url: "/chat.webp" }, review: null, lineage: { requestId: "chat-job" } }],
+      };
+      adminV2Request.mockImplementation(async (path, options) => {
+        if (path.includes("/runs?")) return { items: [run], pageInfo: { hasNextPage: false, endCursor: null } };
+        if (path.endsWith("/runs/chat-run")) return run;
+        if (path.endsWith("/draft-image") && options?.method === "PATCH") return { selectedAssetId: "chat-image" };
+        throw new Error(`Unexpected request: ${path}`);
+      });
+      const render = async (available: boolean) => {
+        await act(async () => root.render(<CharacterAssetStudio
+          data={withCharacterWorkspaceDetail(missingData(), {
+            visual: { videoSources: [{ mediaAssetId: "chat-image", available, url: "/chat.webp", thumbnailUrl: null }] },
+          })}
+          permissions={{ read: true, create: true, selectDraft: true }}
+          onContinue={onContinue}
+          onCreateVideo={onCreateVideo}
+          onProjectReload={async () => undefined}
+          commitProjectMutation={async ({ commit, afterRefresh }) => {
+            const result = await commit();
+            afterRefresh?.();
+            return { result, refreshed: true };
+          }}
+        />));
+      };
+      const button = (text: string) => [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
+      await render(false);
+      await waitUntil(() => Boolean(container.querySelector('button[value="character_chat"]')));
+      await act(async () => container.querySelector<HTMLButtonElement>('button[value="character_chat"]')!.click());
+      await waitUntil(() => Boolean(button("Select chat asset · next asset")));
+      expect(button("Use for video")).toBeUndefined();
+      await render(true);
+      await waitUntil(() => button("Use for video")?.disabled === false);
+      await act(async () => button("Use for video")!.click());
+      expect(onCreateVideo).toHaveBeenCalledWith("chat-image");
+      expect(adminV2Request.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+      await act(async () => button("Select chat asset · next asset")!.click());
+      await waitUntil(() => Boolean(container.querySelector('button[value="character_hero"][aria-pressed=true]')));
+      expect(onContinue).not.toHaveBeenCalled();
+    });
+
     it("recovers a lost grouped submission with its original key and lists each single-image Run", async () => {
       const runIds = ["grouped-first", "grouped-second"];
       const purpose = "character_hero";
@@ -882,6 +951,7 @@ describe("Character Asset Studio bootstrap route projection", () => {
     const bootstrapData = withCharacterWorkspaceDetail(data, {
       visual: {
         ...data.visual,
+        imageGenerationEstimates: [{ profileKey: "bootstrap-profile-v1", perItemCostDreamcoins: 17 }],
         identityBootstrap: {
           ...data.visual.identityBootstrap,
           profile: {
@@ -922,6 +992,7 @@ describe("Character Asset Studio bootstrap route projection", () => {
       container.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label*="creative brief"]',
       )?.value ?? "";
+    expect(container.querySelector("#asset-pack-title")?.closest("section")?.textContent).toContain("Estimated cost: 17 DC");
     expect(brief).toContain("define the identity");
     expect(brief).not.toContain("preserving the locked identity");
     const generate = [...container.querySelectorAll("button")].find((button) =>

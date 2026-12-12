@@ -895,6 +895,7 @@ async function completeResponsiveCoreFlows(
   const publishRelease = page.getByRole("button", {
     name: "Publish Character",
   });
+  await expect(publishRelease).toBeEnabled();
   await publishRelease.focus();
   await expect(publishRelease).toBeFocused();
   await publishRelease.press("Enter");
@@ -2111,6 +2112,7 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     await login(page);
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${adminBaseURL()}/admin/characters/new`);
+    expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
     await expect(
       page.getByRole("heading", { level: 2, name: "Create Character", exact: true }),
     ).toBeVisible();
@@ -2122,6 +2124,12 @@ test.describe.serial("Admin v2 operator workspaces", () => {
         }),
       ).toBe(0);
     };
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByLabel("Name", { exact: true })).toBeEnabled();
+    await expectNoHorizontalOverflow(page);
+    await expectWcag22AA(page);
+    await shot("00-mobile-create");
+    await page.setViewportSize({ width: 1280, height: 900 });
     await completeCharacterCreateDraft(page, characterName, assertNotCreated);
     expect(
       await page.evaluate(
@@ -2147,6 +2155,12 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     await expect(page).toHaveURL(
       `${adminBaseURL()}/admin/characters/${createdCharacter.characterId}?tab=assets`,
     );
+    const firstVersion = await prisma.characterContentVersion.findUniqueOrThrow({
+      where: { id: createdCharacter.characterContentVersionId },
+    });
+    expect(firstVersion.appearanceSnapshot).toMatchObject({
+      referenceDirection: "Low-key tungsten portraiture with an intimate editorial crop",
+    });
     expect(createRequests).toHaveLength(1);
     expect(
       await page.evaluate(
@@ -2399,6 +2413,18 @@ test.describe.serial("Admin v2 operator workspaces", () => {
       }),
     ).toMatchObject({ imageAssetId: null });
     await expect(page.getByRole("button", { name: "Generate 1 hero image" })).toBeEnabled();
+    await page.getByRole("tab", { name: "Voice", exact: true }).click();
+    await expect(page.getByTestId("voice-change")).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await expectWcag22AA(page);
+    await shot("01-voice");
+    await page.getByRole("tab", { name: "Overview", exact: true }).click();
+    const missingHero = page.getByRole("link", { name: "Character hero Missing", exact: true });
+    await expect(missingHero).toBeVisible();
+    await expectWcag22AA(page);
+    await shot("01-overview");
+    await missingHero.click();
+    await expect(page.locator("#character-image-placement-character_hero")).toBeInViewport();
     await openCharacterTab(page, "release");
     await expect(page.getByRole("button", { name: "Publish Character", exact: true })).toBeDisabled();
     await page.getByTestId("release-blockers").getByRole("link", { name: "Select an image for Character hero" }).click();
@@ -2429,8 +2455,12 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     expect(chatCreated.status()).toBe(202);
     expect(chatCreated.request().postDataJSON()).toMatchObject({
       purpose: "character_chat", count: 1, fillMissing: true,
-      brief: expect.stringContaining("Low-key tungsten portraiture"),
+      brief: expect.stringContaining("late-night radio host with a recognizable adult face"),
     });
+    // 聊天图保留角色特征，另选机位，避免把身份照的特写构图再复制一次。
+    const chatBrief = chatCreated.request().postDataJSON().brief;
+    expect(chatBrief).toContain("Candid phone photo");
+    expect(chatBrief).not.toContain("Low-key tungsten portraiture");
     const chatRunId = (await chatCreated.json()).data.batch.id as string;
     wizardRunIds.push(chatRunId);
     const heroSelectionResponsePromise = page.waitForResponse(
@@ -2498,6 +2528,22 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     const releasesBeforeHandoff = await prisma.characterRelease.count({ where: { projectId: releaseProject.id } });
     await openCharacterTab(page, "assets");
     await expect(page.getByRole("button", { name: "Record creation handoff", exact: true })).toHaveCount(0);
+    const library = page.getByRole("region", { name: "Character image library", exact: true });
+    await library.getByRole("button", { name: "Set up chat content" }).first().click();
+    const description = page.getByRole("textbox", { name: "Visible content description", exact: true });
+    const draftText = `Character portrait for chat ${suffix}`;
+    await description.fill(draftText);
+    const sourceUrl = new URL(page.url());
+    expect(sourceUrl.searchParams.get("tab")).toBe("chat");
+    expect(new URLSearchParams(sourceUrl.hash.slice(1)).get("chatSource")).toBeTruthy();
+    await page.getByRole("group", { name: "Chat media type" }).getByRole("button", { name: "Images" }).click();
+    await expect(description).toHaveValue(draftText);
+    await page.getByRole("button", { name: "Save draft", exact: true }).click();
+    await expect(page.getByText("Chat description saved", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page).toHaveURL(sourceUrl.toString());
+    await expect(description).toHaveValue(draftText);
+    await shot("chat-description-restored");
     const handoffResponse = await page.request.post(
       `${adminBaseURL()}/api/v2/admin/characters/${encodeURIComponent(releaseProject.characterId)}/handoffs`,
       { headers: { "idempotency-key": `e2e-handoff-${suffix}` }, data: {} },
@@ -2851,7 +2897,7 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     await page.goto(`${adminCharacter}?tab=soul`);
     await page.getByLabel("Opening message").fill(secondOpening);
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByTestId("character-draft-status")).toContainText("unpublished changes");
+    await expect(page.getByTestId("character-draft-status")).toContainText("1 unpublished change");
     await openCharacterTab(page, "release");
     const diff = page.getByTestId("release-change-summary");
     await expect(diff).toContainText(firstOpening);
@@ -3162,10 +3208,13 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     await page.reload();
     await expect(
       page.getByText(
-        "release publish command is pending. Character writes stay locked until the worker records a terminal result and the workspace refreshes.",
+        "release publish is in progress. Editing is paused until it finishes; this page updates automatically.",
         { exact: true },
       ),
     ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open command evidence" })).toHaveAttribute(
+      "href", `/admin/system/audit?commandId=${publishCommand.id}`,
+    );
     await expect(page.getByRole("tab", { name: "Persona", exact: true })).toBeDisabled();
     await expect(page.getByRole("tab", { name: "Release and preview", exact: true })).toHaveAttribute(
       "aria-selected",
@@ -4165,8 +4214,29 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     await expect(creatorPage.getByRole("button", { name: "Record creation handoff", exact: true })).toBeEnabled();
     await expect(creatorPage.getByRole("button", { name: /publish|pause serving|resume serving/i })).toHaveCount(0);
 
+    // A creator can use a scoped image without access to the global video inventory.
+    const creatorLibrary = creatorPage.getByRole("region", { name: "Character image library", exact: true });
+    await creatorLibrary.getByRole("button", { name: "Use for video", exact: true }).click();
+    await expect(creatorPage.getByRole("combobox", { name: "Source image", exact: true })).toHaveValue(portraitItem.mediaAssetId!);
+    await expect(creatorPage.getByRole("region", { name: "Character video library", exact: true })).toHaveCount(0);
+    await expectNoHorizontalOverflow(creatorPage);
+    await expectWcag22AA(creatorPage);
+    if (process.env.CHARACTER_OPS_SHOT_DIR) {
+      await creatorPage.screenshot({ path: `${process.env.CHARACTER_OPS_SHOT_DIR}/07-scoped-video-source.png` });
+    }
+    await creatorPage.goBack();
+    await expect(creatorLibrary).toBeVisible();
+    await expect(prisma.contentProductionBatch.count({
+      where: { createdById: creator.userId, targetId: assigned.characterId },
+    })).resolves.toBe(1);
+
     const heroRunId = await generateCharacterAssetRun(creatorPage, "Generate 1 hero image", 1, scopedRunIds);
+    // A completed worker job can precede the library refresh. Until the hero
+    // candidate appears, fill-missing may also receive a legitimate 200 skip.
+    await expect(creatorPage.getByRole("button", { name: "Use candidate for Character hero" })).toBeEnabled();
     const missingImages = creatorPage.getByTestId("generate-missing-images");
+    await expect(missingImages).toContainText("Chat moments");
+    await expect(missingImages).not.toContainText("Character hero");
     const chatResponsePromise = creatorPage.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -4175,6 +4245,9 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     await missingImages.getByRole("button", { name: "Generate missing images" }).click();
     const chatResponse = await chatResponsePromise;
     expect(chatResponse.status(), await chatResponse.text()).toBe(202);
+    expect(chatResponse.request().postDataJSON()).toMatchObject({
+      purpose: "character_chat", count: 1, fillMissing: true,
+    });
     const chatRunId = ((await chatResponse.json()) as { data: { batch: { id: string } } }).data.batch.id;
     scopedRunIds.push(chatRunId);
     const selectDraftImage = async (buttonName: string) => {
@@ -4327,6 +4400,14 @@ test.describe.serial("Admin v2 operator workspaces", () => {
     expect(publisherCreate.status()).toBe(403);
     expect((await publisherCreate.json()).error.details).toMatchObject({ permission: "creative.run.write" });
 
+    await publisherPage.getByRole("tab", { name: "Videos", exact: true }).click();
+    await publisherPage.getByRole("button", { name: "View video tasks" }).click();
+    const videoTasks = publisherPage.getByRole("region", { name: "Video tasks", exact: true });
+    await expect(videoTasks.getByText("No video tasks yet")).toBeVisible();
+    await expect(publisherPage.getByRole("button", { name: /^(Create video|Import video)$/ })).toHaveCount(0);
+    await expect(publisherPage.getByRole("region", { name: "Character video library" })).toHaveCount(0);
+    await expectWcag22AA(publisherPage);
+
     await openCharacterTab(publisherPage, "release");
     await expect(publisherPage.getByText(/recorded a creation handoff/)).toBeVisible();
     await expectWcag22AA(publisherPage);
@@ -4380,7 +4461,7 @@ test.describe.serial("Admin v2 operator workspaces", () => {
         await expect(pageSelect).toBeHidden();
         const tabs = publisherPage.getByRole("tablist", { name: "Character workspace" }).getByRole("tab");
         await expect(tabs).toHaveText([
-          "Overview", "Persona", "Appearance & identity", "Voice", "Images", "Videos", "Release and preview", "Live monitoring",
+          "Overview", "Persona", "Appearance & identity", "Voice", "Images", "Videos", "Chat media library", "Release and preview", "Live monitoring",
         ]);
         await expect(tabs.nth(0)).toBeEnabled();
         const active = publisherPage.getByRole("tab", { name: "Release and preview", exact: true });

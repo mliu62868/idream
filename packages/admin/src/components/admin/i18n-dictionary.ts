@@ -6,6 +6,9 @@
 //         每次都是各自绕开；这次从根上分开。
 // INVARIANT: i18n.tsx 继续 re-export 这里的全部导出，所以既有调用点一行都不用改。
 
+import { zhCharacterVoiceFlow } from "./i18n-zh-character-voice-flow";
+import { zhCharacterVisualFlow } from "./i18n-zh-character-visual-flow";
+import { zhCharacterCreateFlow } from "./i18n-zh-character-create-flow";
 import { adminZhCharacterRecovery } from "./i18n-zh-character-recovery";
 import { adminZhCharacters } from "./i18n-zh-characters";
 import { adminZhCommon } from "./i18n-zh-common";
@@ -30,6 +33,9 @@ const zh: Record<string, string> = {
   ...adminZhShell,
   ...adminZhDashboard,
   ...adminZhCharacters,
+  ...zhCharacterVoiceFlow,
+  ...zhCharacterVisualFlow,
+  ...zhCharacterCreateFlow,
   ...adminZhCharacterRecovery,
   ...adminZhCreative,
   ...adminZhCustomers,

@@ -173,7 +173,9 @@ export function characterAssetGenerationAction(input: {
                       ? "Refresh the workspace before starting another generation."
                       : !qualifiedRoute && !bootstrapMode
                         ? "Qualify a generation route for this Character first."
-                        : "The generation runtime is checked before any Run is created.";
+                        : imageRequestInProgress
+                          ? "Wait for the current image request to finish."
+                          : "Refresh the image list before generating.";
   return {
     text: generationActionText,
     disabled: generationActionDisabled,

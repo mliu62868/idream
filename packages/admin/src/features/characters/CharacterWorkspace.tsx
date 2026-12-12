@@ -284,22 +284,6 @@ function CharacterDetail({
   );
   const requestGate = useRef(createLatestRequestGate());
   const latestLoad = useRef<{ token: LatestRequestToken; promise: Promise<CharacterWorkspaceDetail> } | null>(null);
-  const {
-    tab,
-    locationHash,
-    returnQuery,
-    navigateToWorkspaceTab,
-    selectTab,
-    onWorkspaceLinkClick,
-  } = useCharacterWorkspaceTabRoute({ id, data, journal });
-  // 「设置聊天内容」从图片 / 视频库带着所选素材跳到「聊天素材库」tab。
-  const [chatMediaType, setChatMediaType] = useState<CharacterChatMediaType>("image");
-  const [chatSource, setChatSource] = useState<CharacterChatLibrarySource | null>(null);
-  const openChatSource = (mediaType: CharacterChatMediaType, source: CharacterChatLibrarySource) => {
-    setChatMediaType(mediaType);
-    setChatSource(source);
-    selectTab("chat");
-  };
   const load = useCallback(async () => {
     const request = requestGate.current.begin();
     setLoading(true);
@@ -341,6 +325,22 @@ function CharacterDetail({
     latestLoad.current = { token: request, promise: pending };
     return pending;
   }, [id]);
+  const {
+    tab,
+    locationHash,
+    returnQuery,
+    navigateToWorkspaceTab,
+    selectTab,
+    onWorkspaceLinkClick,
+  } = useCharacterWorkspaceTabRoute({ id, data, journal, reloadForRelease: permissions.read ? load : undefined });
+  // 「设置聊天内容」从图片 / 视频库带着所选素材跳到「聊天素材库」tab。
+  const [chat, setChat] = useState<{ mediaType: CharacterChatMediaType; source: CharacterChatLibrarySource | null }>({
+    mediaType: "image", source: null,
+  });
+  const openChatSource = (mediaType: CharacterChatMediaType, source: CharacterChatLibrarySource) => {
+    setChat({ mediaType, source });
+    selectTab("chat", `#${new URLSearchParams({ chatSource: source.id, mediaType })}`);
+  };
   const preparePublicationWorkspace = useCallback(
     async (pending: CustomerPublicationPrepRecovery) => {
       setError(null);
@@ -714,7 +714,13 @@ function CharacterDetail({
   }
   const nextStep = data.journey.primaryAction;
   const nextStepCopy = characterPrimaryActionCopy[nextStep.code];
-  const releaseShowsNextStep = tab === "release" && nextStep.code === "create_primary_portrait";
+  // 发布页自己列出修复入口。做素材时仅保留会阻塞操作的提醒，避免把无关任务当成当前步骤。
+  const showNextStep = nextStep.code !== "monitor_live_character" && (
+    tab === "project" || tab === "visual" || tab === "soul" ||
+    nextStep.code === "recover_active_command" ||
+    (tab === "assets" && (nextStep.code === "platform_route_unavailable" ||
+      nextStep.code === "complete_image_route" || nextStep.code === "resolve_unknown_image_run"))
+  );
   const destination = new URL(nextStep.deepLink, "https://admin.invalid");
   const atNextStep =
     destination.pathname === "/admin/characters/" + encodeURIComponent(id) &&
@@ -726,13 +732,19 @@ function CharacterDetail({
     granted,
     writesLocked,
   );
+  const mediaParams = new URLSearchParams(locationHash.slice(1));
+  const chatSourceId = mediaParams.get("chatSource");
+  const chatType = chatSourceId ? (mediaParams.get("mediaType") === "video" ? "video" : "image") : chat.mediaType;
+  const videoSourceId = tab === "video" && permissions.readProduction && permissions.createAssets
+    ? mediaParams.get("videoSource") || undefined
+    : undefined;
   const detailSection = (
     <section
       aria-labelledby="character-workspace-title"
       onClickCapture={onWorkspaceLinkClick}
     >
       {returnQuery !== null ? (
-        <Link className="mb-3 inline-flex min-h-8 items-center text-sm font-medium underline underline-offset-4" href={`/admin/characters${returnQuery ? `?${returnQuery}` : ""}`}>
+        <Link className="mb-1 inline-flex min-h-7 items-center text-xs font-medium text-[var(--ad-text-muted)] underline underline-offset-4 hover:text-[var(--ad-ink)]" href={`/admin/characters${returnQuery ? `?${returnQuery}` : ""}`}>
           {t("Back to character results")}
         </Link>
       ) : null}
@@ -798,7 +810,7 @@ function CharacterDetail({
           refreshLabel="Refresh"
         />
       ) : null}
-      {!releaseShowsNextStep && (!atNextStep || !nextStep.canReadTarget) ? (
+      {showNextStep && (!atNextStep || !nextStep.canReadTarget) ? (
         <div
           className="mt-4 flex flex-col gap-2 rounded-lg border border-[var(--ad-border)] bg-[var(--ad-surface)] px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between"
           data-testid="character-next-step"
@@ -848,9 +860,10 @@ function CharacterDetail({
         writesLocked={writesLocked}
       >
       <div
-        className="mt-5 scroll-mt-24"
+        className="mt-4 min-w-0 scroll-mt-44 sm:scroll-mt-36"
         id={`character-panel-${tab}`}
         role="tabpanel"
+        tabIndex={-1}
         aria-labelledby={`character-tab-${tab}`}
       >
         {tab === "project" ? (
@@ -899,6 +912,9 @@ function CharacterDetail({
                   runCommittedMutation={runCommittedMutation}
                 />
               }
+              onCreateVideo={permissions.readProduction && guardedPermissions.createAssets
+                ? (assetId) => selectTab("video", `#${new URLSearchParams({ videoSource: assetId })}`)
+                : undefined}
               onSetUpChatContent={writesLocked ? undefined : (source) => openChatSource("image", source)}
               onContinue={(next) => {
                 selectTab(next);
@@ -914,7 +930,9 @@ function CharacterDetail({
           </div>
         ) : tab === "video" ? (
           <CharacterVideoLibrary
+            key={videoSourceId ?? ""}
             actorId={actorId}
+            initialSourceAssetId={videoSourceId}
             canArchive={guardedPermissions.archiveAssets}
             canCreate={guardedPermissions.createAssets}
             canImport={
@@ -934,13 +952,20 @@ function CharacterDetail({
             canRead={permissions.readProduction}
             canWrite={guardedPermissions.createAssets && guardedPermissions.writeProject}
             data={data}
-            mediaType={chatMediaType}
-            onCloseSource={() => setChatSource(null)}
-            onMediaTypeChange={(next) => {
-              setChatMediaType(next);
-              setChatSource(null);
+            sourceId={chatSourceId}
+            canReadVideos={permissions.readVideos}
+            mediaType={chatType}
+            onCloseSource={() => {
+              if (!chatSourceId) return;
+              setChat({ mediaType: chatType, source: null });
+              navigateToWorkspaceTab("chat", { mode: "replace" });
             }}
-            source={chatSource}
+            onMediaTypeChange={(next) => {
+              if (next === chatType) return;
+              setChat({ mediaType: next, source: null });
+              if (chatSourceId) navigateToWorkspaceTab("chat", { mode: "replace" });
+            }}
+            source={chatType === chat.mediaType && chatSourceId === chat.source?.id ? chat.source : null}
           />
         ) : tab === "voice" ? (
           <CharacterVoicePanel
@@ -961,7 +986,7 @@ function CharacterDetail({
               journal={journal}
               permissions={guardedPermissions}
               runCommittedMutation={runCommittedMutation}
-              writesLocked={writesLocked}
+              writesLocked={writesLocked || loading || error !== null}
             />
             <PreviewDiff data={data} />
           </div>

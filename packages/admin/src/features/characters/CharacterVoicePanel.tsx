@@ -1,7 +1,7 @@
 "use client";
 
 import type { CharacterWorkspaceDetail } from "@idream/shared/admin";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useAdminI18n } from "@/components/admin/i18n";
 import { ConfirmDialog, type ConfirmSpec } from "@/components/admin/ui/ConfirmDialog";
 import { voiceProviderLabel } from "@/features/voice/VoiceSettingsControls";
@@ -15,7 +15,6 @@ import {
   resolveSelectedPresetVoiceId,
   voiceAuthorityReviewKey,
   voiceIdForGender,
-  voicePreviewSignature,
   type ModelStatus,
   type RunCommittedMutation,
   type VoiceModel,
@@ -79,7 +78,7 @@ export function CharacterVoicePanel({
   const officialStatus: ModelStatus = voice.presetRuntime.runtimeStatus;
   const cloneStatus = cloneModelStatus(voice);
   const [modelChoice, setModelChoice] = useState<VoiceModel | null>(null);
-  const model = modelChoice ?? defaultVoiceModel(active, officialStatus);
+  const model = modelChoice ?? defaultVoiceModel(active, officialStatus, cloneStatus);
 
   const livePresetVoiceId = resolveLivePresetVoiceId(voice);
   const [presetChoice, setPresetChoice] = useState<string | null>(null);
@@ -106,13 +105,13 @@ export function CharacterVoicePanel({
 
   const authorityReviewKey = voiceAuthorityReviewKey(data.character.id, voice);
   const [dialog, setDialog] = useState<DialogIntent | null>(null);
-  const livePreviewSignature = voicePreviewSignature(
-    data.character.id,
-    voice,
-    voice.effectiveVoiceId,
-    voice.systemDefaults.delivery,
-    "live",
-  );
+  const reviewRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // A completed write changes the area above the editor. Keep the receipt and
+    // the next review action together, including on narrow screens.
+    if (writes.message) reviewRef.current?.focus();
+  }, [writes.message]);
 
   function auditionOfficialVoice(voiceId: string) {
     setPresetChoice(voiceId);
@@ -133,7 +132,7 @@ export function CharacterVoicePanel({
 
   function submitClone(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!cloneDraft.ready) return;
+    if (!canWrite || busy || cloneStatus !== "ready" || !cloneDraft.ready) return;
     const file = cloneDraft.file;
     if (!file) return;
     void writes.createClone({
@@ -180,54 +179,70 @@ export function CharacterVoicePanel({
   } : null;
 
   return (
-    <div className="space-y-6">
-      <CharacterVoiceLiveCard
-        busy={busy}
-        canActivate={canActivate}
-        canPreview={canPreview}
-        catalogPreview={preview.catalogPreview}
-        data={data}
-        livePreviewSignature={livePreviewSignature}
-        onPreviewLive={() => void preview.previewCatalogVoice(voice.effectiveVoiceId, "live")}
-        onRequestReset={() => setDialog({ kind: "reset", reviewKey: authorityReviewKey })}
-        previewBusy={preview.previewBusy}
-        previewError={preview.error}
-        resetting={busyAction === "reset"}
-      />
-
-      {writes.message ? (
-        <p
-          className="rounded-lg bg-[var(--ad-green-bg)] px-4 py-3 text-sm text-[var(--ad-green-text)]"
-          role="status"
-        >
-          {t(writes.message)}
-        </p>
-      ) : null}
-
-      {candidate ? (
-        <CharacterVoiceCandidateReview
-          actionError={actionError?.action === "activate" ? actionError.copy : null}
-          activating={busyAction === "activate"}
-          busy={busy}
-          canActivate={canActivate}
-          candidate={candidate}
-          data={data}
-          onActivate={() => void writes.activateCandidate()}
-        />
-      ) : null}
+    <div
+      className="@container min-w-0 space-y-4"
+      onPlayCapture={(event) => {
+        for (const audio of event.currentTarget.querySelectorAll("audio")) {
+          if (audio !== event.target && !audio.paused) audio.pause();
+        }
+      }}
+    >
+      <div className="scroll-mt-24 space-y-3 outline-none" ref={reviewRef} tabIndex={-1}>
+        {writes.message ? (
+          <p
+            className="rounded-lg bg-[var(--ad-green-bg)] px-4 py-3 text-sm text-[var(--ad-green-text)]"
+            role="status"
+          >
+            {t(writes.message)}
+          </p>
+        ) : null}
+        <div className={candidate ? "grid gap-3 @3xl:grid-cols-2" : undefined}>
+          <CharacterVoiceLiveCard
+            busy={busy}
+            canActivate={canActivate}
+            canPreview={canPreview}
+            catalogPreview={preview.live}
+            data={data}
+            livePreviewSignature={preview.liveSignature}
+            onPreviewLive={() => void preview.previewCatalogVoice(voice.effectiveVoiceId, "live")}
+            onRequestReset={() => setDialog({ kind: "reset", reviewKey: authorityReviewKey })}
+            previewBusy={preview.previewBusy}
+            previewError={preview.error}
+            resetting={busyAction === "reset"}
+          />
+          {candidate ? (
+            <CharacterVoiceCandidateReview
+              actionError={actionError?.action === "activate" ? actionError.copy : null}
+              activating={busyAction === "activate"}
+              busy={busy}
+              canActivate={canActivate}
+              candidate={candidate}
+              data={data}
+              onActivate={() => void writes.activateCandidate()}
+            />
+          ) : null}
+        </div>
+      </div>
 
       <section
         aria-labelledby="voice-change-title"
         className="overflow-hidden rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)]"
         data-testid="voice-change"
       >
-        <div className="px-5 pt-5 sm:px-6 sm:pt-6">
-          <h3 className="text-lg font-semibold text-[var(--ad-ink)]" id="voice-change-title">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pt-4 sm:px-5">
+          <h3 className="text-base font-semibold text-[var(--ad-ink)]" id="voice-change-title">
             {t("Change voice")}
           </h3>
-          <p className="mt-1 text-sm text-[var(--ad-text-muted)]">
-            {t("Pick a model, then a voice. Changes only affect speech generated afterwards.")}
-          </p>
+          {candidate && canWrite ? (
+            <p className="text-xs text-[var(--ad-yellow-text)]">
+              {t("A new voice will move candidate v{version} to voice history.", { version: candidate.version })}
+            </p>
+          ) : null}
+          {!canWrite && !busy ? (
+            <p className="text-xs text-[var(--ad-text-muted)]">
+              {t("Read-only: character write permission is required to change the voice.")}
+            </p>
+          ) : null}
         </div>
 
         <CharacterVoiceModelPicker
@@ -235,7 +250,11 @@ export function CharacterVoicePanel({
           data={data}
           model={model}
           officialStatus={officialStatus}
-          onSelect={setModelChoice}
+          disabled={busy}
+          onSelect={(choice) => {
+            preview.clearAudition();
+            setModelChoice(choice);
+          }}
         />
 
         {model === "official" ? (
@@ -246,14 +265,20 @@ export function CharacterVoicePanel({
             canActivate={canActivate}
             canPreview={canPreview}
             canWrite={canWrite}
-            catalogPreview={preview.catalogPreview}
+            catalogPreview={preview.audition}
             data={data}
             livePresetVoiceId={livePresetVoiceId}
             officialStatus={officialStatus}
             onApply={() => void applyOfficialVoice(selectedPresetVoiceId, canActivate)}
             onAuditionVoice={auditionOfficialVoice}
-            onPresetSampleTextChange={setPresetSampleText}
-            onSelectVoice={setPresetChoice}
+            onPresetSampleTextChange={(text) => {
+              preview.clearAudition();
+              setPresetSampleText(text);
+            }}
+            onSelectVoice={(voiceId) => {
+              preview.clearAudition();
+              setPresetChoice(voiceId);
+            }}
             presetSampleText={presetSampleText}
             previewBusy={preview.previewBusy}
             previewError={preview.error}

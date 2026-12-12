@@ -1,8 +1,7 @@
 "use client";
 
 // SPEC: Character Asset Studio 的纯展示层 —— 只吃 props，不发请求、不持有写状态。
-// INTENT: 从 CharacterAssetStudio.tsx 原样移出，纯机械搬运，没有任何行为改动。
-import { ImageIcon, Loader2, Pin, X } from "lucide-react";
+import { Check, ImageIcon, Loader2, Pin, RefreshCcw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatDuration } from "@/components/admin/ui/format";
 import { WorkspaceButton } from "@/features/operations/WorkspaceUi";
@@ -13,6 +12,7 @@ import Link from "next/link";
 import { GenerationRunFailure } from "@/components/admin/generation/GenerationRunFailure";
 import {
   candidateState,
+  characterAssetPurposes,
   characterAssetReadinessSummary,
   isCharacterIdentityAuthorityReady,
   purposeConfig,
@@ -111,6 +111,58 @@ export function ImageProductionReadinessCard({
   );
 }
 
+export function CompositionPicker({
+  activePurpose,
+  disabled,
+  missingPurposes,
+  onChoose,
+  onRefresh,
+}: {
+  activePurpose: CharacterAssetPurpose;
+  disabled: boolean;
+  missingPurposes: readonly CharacterAssetPurpose[];
+  onChoose: (purpose: CharacterAssetPurpose) => void;
+  onRefresh?: () => void;
+}) {
+  const { t } = useAdminI18n();
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <div className="flex min-w-0 rounded-lg border border-[var(--ad-border)] bg-[var(--ad-surface)] p-1"
+        role="group" aria-label={t("Choose a composition")}>
+        {characterAssetPurposes.map((purpose) => {
+          const missing = missingPurposes.includes(purpose);
+          return (
+            <button
+              aria-pressed={purpose === activePurpose}
+              className={cn(
+                "flex min-h-10 min-w-0 flex-col items-center justify-center gap-1 rounded px-2 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 sm:flex-row sm:px-3 sm:text-sm",
+                purpose === activePurpose
+                  ? "bg-[var(--ad-ink)] text-white"
+                  : "text-[var(--ad-text)] hover:bg-[var(--ad-surface-subtle)]",
+              )}
+              disabled={disabled}
+              key={purpose}
+              onClick={() => { if (purpose !== activePurpose) onChoose(purpose); }}
+              type="button"
+              value={purpose}
+            >
+              {t(purposeConfig[purpose].label)}
+              {missing
+                ? <span className="text-[11px] font-normal">{t("Still needed")}</span>
+                : <><Check aria-hidden="true" className="h-3.5 w-3.5" /><span className="sr-only">{t("Selected in draft")}</span></>}
+            </button>
+          );
+        })}
+      </div>
+      {onRefresh ? (
+        <WorkspaceButton aria-label={t("Refresh")} className="min-h-10 shrink-0 border-transparent bg-transparent px-2" onClick={onRefresh}>
+          <RefreshCcw className="h-4 w-4" />
+        </WorkspaceButton>
+      ) : null}
+    </div>
+  );
+}
+
 export function IdentityRail({
   data,
   onRepair,
@@ -120,9 +172,6 @@ export function IdentityRail({
 }) {
   const { t } = useAdminI18n();
   const identity = data.visual.activeIdentity;
-  const identityBootstrap = data.visual.identityBootstrap;
-  const bootstrapMode = identityBootstrap.allowed;
-  const bootstrapProfile = identityBootstrap.profile;
   const identityEstablished = isCharacterIdentityAuthorityReady({
     hasIdentity: identity !== null,
     blockerCodes: data.visual.readiness.blockers.map((blocker) => blocker.code),
@@ -138,14 +187,14 @@ export function IdentityRail({
   return (
     <aside
       aria-labelledby="identity-lock-title"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--ad-border)] pb-3 text-xs text-[var(--ad-text-muted)]"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ad-text-muted)]"
     >
       <h3 className="sr-only" id="identity-lock-title">{t("Visual identity authority")}</h3>
       <span>{t("Visual identity")} <strong className="font-semibold text-[var(--ad-ink)]">{identity ? `v${identity.version}` : t("Pending")}</strong></span>
       <span aria-hidden="true">·</span>
       <span>{t("References")} <strong className="font-semibold text-[var(--ad-ink)]">{identityEstablished ? availableReferenceCount : t("Pending")}</strong></span>
       <span aria-hidden="true">·</span>
-      <span>{t("Image route")} <strong className="font-semibold text-[var(--ad-ink)]">{(bootstrapMode ? bootstrapProfile : qualifiedRoute) ? t("Ready") : t("Unavailable")}</strong></span>
+      <span>{t("Image route")} <strong className="font-semibold text-[var(--ad-ink)]">{qualifiedRoute ? t("Ready") : t("Unavailable")}</strong></span>
       {!identityEstablished && identity ? (
         <button className="font-semibold text-[var(--ad-ink)] underline" onClick={onRepair} type="button">{t("Repair visual authority")}</button>
       ) : null}
@@ -194,19 +243,19 @@ export function CandidateBatchGrid({
   const activeUnconfirmed = activeItem ? unconfirmed(activeItem) : undefined;
   return (
     <div aria-label={t("Generated candidates")}>
-      <div className="overflow-hidden rounded-lg bg-black/[0.04]" style={{ height: "min(500px, 60vh)" }}>
-        <AssetImage
-          alt={activeItem
-            ? t("{name} {purpose} candidate {number}", {
-                name: subjectName,
-                purpose: t(purposeConfig[activePurpose].label),
-                number: activeItem.ordinal + 1,
-              })
-            : t("No image asset is available")}
-          className="h-full w-full object-contain"
-          src={activeItem?.asset?.url ?? activeItem?.asset?.thumbnailUrl}
-        />
-      </div>
+      {activeItem?.asset ? (
+        <div className="h-[min(460px,55vh)] overflow-hidden rounded-lg bg-black/[0.04]">
+          <AssetImage
+            alt={t("{name} {purpose} candidate {number}", {
+              name: subjectName,
+              purpose: t(purposeConfig[activePurpose].label),
+              number: activeItem.ordinal + 1,
+            })}
+            className="h-full w-full object-contain"
+            src={activeItem.asset.url ?? activeItem.asset.thumbnailUrl}
+          />
+        </div>
+      ) : null}
       <div className="mt-3 flex gap-2 overflow-x-auto pb-1" role="list">
         {items.map((item, index) => {
           const active = item.id === activeItem?.id;
@@ -262,7 +311,7 @@ export function CandidateBatchGrid({
                     ? t("Remove candidate {number} from comparison", { number: item.ordinal + 1 })
                     : t("Compare candidate {number} with current candidate", { number: item.ordinal + 1 })}
                   aria-pressed={comparison}
-                  className="absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-md border border-white/70 bg-white/95 opacity-0 transition group-hover:opacity-100 focus:opacity-100 focus-visible:outline focus-visible:outline-2"
+                  className="absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-md border border-white/70 bg-white/95 transition pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 focus-visible:outline focus-visible:outline-2"
                   disabled={disabled}
                   onClick={() => onCompare(item.id)}
                   type="button"

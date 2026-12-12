@@ -23,7 +23,9 @@ export function CharacterVoiceModelPicker({
   officialStatus,
   cloneStatus,
   onSelect,
+  disabled,
 }: {
+  disabled: boolean;
   data: CharacterWorkspaceDetail;
   model: VoiceModel;
   officialStatus: ModelStatus;
@@ -33,17 +35,17 @@ export function CharacterVoiceModelPicker({
   const { t } = useAdminI18n();
   const voice = data.voice;
   return (
-    <fieldset className="px-5 pt-5 sm:px-6">
+    <fieldset className="min-w-0 px-4 pt-3 sm:px-5" disabled={disabled}>
       <legend className="sr-only">{t("Model")}</legend>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid gap-2 @xl:grid-cols-2">
         <ModelOption
           checked={model === "official"}
-          description={t("{count} official English female voices. Listen instantly and apply in one step.", {
+          description={t("{count} official English female voices", {
             count: voice.presetRuntime.catalogVoiceIds.length,
           })}
           detail={officialStatusDetail(officialStatus)}
           engine={voice.provider === "pocket_tts" ? engineLabel(voice) : null}
-          icon={<ListMusic aria-hidden="true" className="h-5 w-5" />}
+          icon={<ListMusic aria-hidden="true" className="h-4 w-4" />}
           id="voice-model-official"
           kind={t("Official voices")}
           name="Pocket TTS"
@@ -53,13 +55,13 @@ export function CharacterVoiceModelPicker({
         />
         <ModelOption
           checked={model === "clone"}
-          description={t("Upload a reference recording to clone a dedicated voice, then listen before activating it.")}
+          description={t("From a reference recording")}
           detail={cloneStatusDetail(voice.provider, cloneStatus)}
           engine={voice.provider === "fish_audio" ? engineLabel(voice) : null}
-          icon={<Mic aria-hidden="true" className="h-5 w-5" />}
+          icon={<Mic aria-hidden="true" className="h-4 w-4" />}
           id="voice-model-clone"
           kind={t("Voice cloning")}
-          name={voice.provider === "mock" ? t("Voice cloning") : voiceProviderLabel(voice.provider, voice.runtimeModel)}
+          name={voice.provider === "mock" ? "" : voiceProviderLabel(voice.provider, voice.runtimeModel)}
           onSelect={() => onSelect("clone")}
           status={cloneStatus}
           t={t}
@@ -98,11 +100,11 @@ function ModelOption({
   return (
     <label
       className={cn(
-        "relative flex cursor-pointer gap-3 rounded-lg border p-4 transition-[border-color,box-shadow] duration-150 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-[var(--ad-ink)]",
+        "relative flex cursor-pointer gap-2.5 rounded-lg border px-3 py-2.5 transition-[border-color,box-shadow] duration-150 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-[var(--ad-ink)]",
         checked
           ? "border-[var(--ad-ink)] shadow-[inset_0_0_0_1px_var(--ad-ink)]"
           : "border-[var(--ad-border)] hover:border-[#bdbbb3]",
-        disabled && "cursor-not-allowed opacity-60 hover:border-[var(--ad-border)]",
+        disabled && "cursor-not-allowed bg-[var(--ad-surface-subtle)] hover:border-[var(--ad-border)]",
       )}
       htmlFor={id}
     >
@@ -117,7 +119,7 @@ function ModelOption({
       />
       <span
         className={cn(
-          "grid h-10 w-10 shrink-0 place-items-center rounded-lg",
+          "grid h-8 w-8 shrink-0 place-items-center rounded-lg",
           checked ? "bg-[var(--ad-ink)] text-white" : "bg-[var(--ad-surface-subtle)] text-[var(--ad-text)]",
         )}
       >
@@ -126,18 +128,16 @@ function ModelOption({
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="text-sm font-semibold text-[var(--ad-ink)]">
-            {name}
-            <span className="font-normal text-[var(--ad-text-muted)]"> · {kind}</span>
+            {name ? <span className="font-normal text-[var(--ad-text-muted)]">{name} · </span> : null}
+            {kind}
           </span>
           <ModelStatusLabel status={status} t={t} />
         </span>
-        <span className="mt-1 block text-xs leading-5 text-[var(--ad-text-muted)]">{description}</span>
-        {engine ? (
-          <span className="mt-1 block text-xs text-[var(--ad-text-muted)]">
-            {t("Engine")} {engine}
-          </span>
-        ) : null}
-        {disabled && detail ? (
+        <span className="mt-0.5 block text-xs leading-5 text-[var(--ad-text-muted)]">
+          {description}
+          {engine ? ` · ${t("Engine")} ${engine}` : null}
+        </span>
+        {disabled && !checked && detail ? (
           <span className="mt-2 block text-xs leading-5 text-[var(--ad-yellow-text)]">{t(detail)}</span>
         ) : null}
       </span>

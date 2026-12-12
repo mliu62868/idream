@@ -187,17 +187,15 @@ export async function listCharacterImageSources(input: {
  * INTENT: 角色级运营读取图片字节时，放行范围必须恰好等于他们能在图库里列出的图片，
  *         不能仅凭 characterId（同一角色下还有用户私有、未过安全检查的生成物）。
  */
-export async function characterImageLibraryAsset(assetId: string, db: Prisma.TransactionClient = prisma) {
-  const asset = await db.mediaAsset.findFirst({ where: { id: assetId, deletedAt: null }, select: { characterId: true } });
-  if (!asset?.characterId) return null;
-  const customerIdentity = await resolveCustomerIdentitySource(db, { characterId: asset.characterId });
+export async function characterImageLibraryAsset(assetId: string, characterId: string, db: Prisma.TransactionClient = prisma) {
+  const customerIdentity = await resolveCustomerIdentitySource(db, { characterId });
   const member = await db.mediaAsset.findFirst({
     where: {
       AND: [
-        { id: assetId },
+        { id: assetId, type: "image", characterId, deletedAt: null },
         { OR: [
-          characterImageLibraryWhere(asset.characterId, IMAGE_SOURCE_PURPOSE, null),
-          characterImageLibraryWhere(asset.characterId, CHARACTER_LIBRARY_PURPOSE, customerIdentity),
+          characterImageLibraryWhere(characterId, IMAGE_SOURCE_PURPOSE, null),
+          characterImageLibraryWhere(characterId, CHARACTER_LIBRARY_PURPOSE, customerIdentity),
         ] },
       ],
     },

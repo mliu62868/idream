@@ -19,6 +19,7 @@ import {
   type RunCommittedMutation,
   type VoiceBusyAction,
   type VoiceCloneDraft,
+  type VoiceProfile,
 } from "./character-voice-model";
 
 // SPEC: picking, cloning and activating a voice apply on click. No write asks for a
@@ -42,21 +43,23 @@ export function useCharacterVoiceWrites({
   releaseVoiceProfileKeys: (profileId: string) => void;
 }) {
   const voice = data.voice;
-  const active = voice.activeProfile;
   const candidate = voice.candidateProfile;
 
   // One-click apply creates a candidate and then activates it. If activation fails
   // after the candidate committed, a retry of the same apply resumes at activation.
   // The create key stays in the workspace journal until activation is confirmed,
   // so remounting this panel can also recover the same candidate by receipt replay.
-  const preparedPreset = useRef<{ signature: string; profileId: string } | null>(null);
+  const preparedPreset = useRef<{ signature: string; profile: Pick<VoiceProfile, "id" | "version"> } | null>(null);
 
   useEffect(() => {
-    for (const profileId of terminalVoiceProfileIds(active, voice.history)) {
-      releaseVoiceProfileKeys(profileId);
-      if (preparedPreset.current?.profileId === profileId) preparedPreset.current = null;
+    const settled = new Set(terminalVoiceProfileIds(voice.activeProfile, voice.history));
+    const prepared = preparedPreset.current;
+    if (prepared && isTerminalVoiceProfile(voice, prepared.profile)) {
+      settled.add(prepared.profile.id);
+      preparedPreset.current = null;
     }
-  }, [active, voice.history, releaseVoiceProfileKeys]);
+    for (const profileId of settled) releaseVoiceProfileKeys(profileId);
+  }, [voice, releaseVoiceProfileKeys]);
 
   const [busyAction, setBusyAction] = useState<VoiceBusyAction | null>(null);
   const busy = busyAction !== null;
@@ -93,7 +96,7 @@ export function useCharacterVoiceWrites({
       const createSignature = voicePresetCreateSignature(data.character.id, body);
       const expectedAuthority = voiceExpectedAuthority(voice);
       let profileId = preparedPreset.current?.signature === createSignature
-        ? preparedPreset.current.profileId
+        ? preparedPreset.current.profile.id
         : null;
       if (!profileId) {
         const created = await runCommittedMutation({
@@ -107,10 +110,10 @@ export function useCharacterVoiceWrites({
             });
             bindVoiceProfile(createSignature, key, result.profile.id);
             profileId = result.profile.id;
-            preparedPreset.current = { signature: createSignature, profileId: result.profile.id };
+            preparedPreset.current = { signature: createSignature, profile: result.profile };
             // A lost creation acknowledgement may be replayed after another action
             // already archived that exact profile. Resolve it before a new apply.
-            if (isTerminalVoiceProfile(voice, result.profile.id)) {
+            if (isTerminalVoiceProfile(voice, result.profile)) {
               releaseVoiceProfileKeys(result.profile.id);
               preparedPreset.current = null;
             }
@@ -120,6 +123,12 @@ export function useCharacterVoiceWrites({
             if (profileId) releaseVoiceProfileKeys(profileId);
           },
         });
+        // The workspace already shows the refresh/recovery notice. Never start
+        // the activation step or announce a new result on a stale projection.
+        if (!created.refreshed) {
+          if (!activate) preparedPreset.current = null;
+          return;
+        }
         profileId = created.result.profile.id;
         // A recovered terminal profile is settled; a new generation requires a
         // fresh apply, not an implicit second write inside the original recovery.
@@ -132,7 +141,7 @@ export function useCharacterVoiceWrites({
       }
       const activateSignature = voiceActivateSignature(data.character.id, profileId, expectedAuthority);
       const createdProfileId = profileId;
-      await runCommittedMutation({
+      const activation = await runCommittedMutation({
         action: "Activate Pocket TTS voice",
         commit: () => {
           const key = takeIdempotencyKey(activateSignature);
@@ -145,6 +154,7 @@ export function useCharacterVoiceWrites({
         },
         afterRefresh: () => releaseVoiceProfileKeys(createdProfileId),
       });
+      if (!activation.refreshed) return;
       preparedPreset.current = null;
       input.onApplied();
       setMessage(input.appliedMessage);
@@ -173,7 +183,7 @@ export function useCharacterVoiceWrites({
           input.onCommitted();
         },
       });
-      setMessage(cloneResultMessage(mutation.result.replayed));
+      if (mutation.refreshed) setMessage(cloneResultMessage(mutation.result.replayed));
     });
   }
 
@@ -192,7 +202,7 @@ export function useCharacterVoiceWrites({
           }),
         afterRefresh: () => releaseIdempotencyKey(signature),
       });
-      setMessage(activationResultMessage(mutation.result.replayed));
+      if (mutation.refreshed) setMessage(activationResultMessage(mutation.result.replayed));
     });
   }
 
@@ -214,7 +224,7 @@ export function useCharacterVoiceWrites({
           }),
         afterRefresh: () => releaseIdempotencyKey(signature),
       });
-      setMessage(resetResultMessage(mutation.result.replayed));
+      if (mutation.refreshed) setMessage(resetResultMessage(mutation.result.replayed));
     } finally {
       setBusyAction(null);
     }

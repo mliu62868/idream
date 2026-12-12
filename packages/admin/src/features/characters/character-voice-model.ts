@@ -52,11 +52,14 @@ export function cloneModelStatus(voice: VoiceData): ModelStatus {
         : voice.runtimeStatus;
 }
 
-// A live clone keeps the clone path open; otherwise lead with instant catalog voices.
+// Lead with a usable path. When both are ready, keep the current voice source.
 export function defaultVoiceModel(
   active: VoiceProfile | null,
   officialStatus: ModelStatus,
+  cloneStatus: ModelStatus,
 ): VoiceModel {
+  if (officialStatus !== "ready" && cloneStatus === "ready") return "clone";
+  if (cloneStatus !== "ready" && officialStatus === "ready") return "official";
   return active && active.presetVoiceId === null
     ? "clone"
     : officialStatus !== "inactive"
@@ -102,9 +105,36 @@ export function terminalVoiceProfileIds(
     .flatMap((profile) => (profile ? [profile.id] : []));
 }
 
-export function isTerminalVoiceProfile(voice: VoiceData, profileId: string) {
-  return voice.activeProfile?.id === profileId || voice.history.some((profile) =>
-    profile.id === profileId && profile.status === "archived");
+export function isTerminalVoiceProfile(voice: VoiceData, receipt: Pick<VoiceProfile, "id" | "version">) {
+  if (voice.activeProfile?.id === receipt.id || voice.history.some((profile) =>
+    profile.id === receipt.id && profile.status === "archived")) return true;
+  if (voice.candidateProfile?.id === receipt.id) return false;
+  // Main keeps one candidate and archives its predecessor in the transaction
+  // creating a higher version. Absence from the limited history alone proves nothing.
+  return [voice.candidateProfile, voice.activeProfile, ...voice.history].some((profile) =>
+    profile && profile.status !== "failed" && profile.version > receipt.version);
+}
+
+const voiceFormats = new Map([
+  ["wav", "audio/wav"], ["mp3", "audio/mpeg"], ["flac", "audio/flac"], ["ogg", "audio/ogg"],
+]);
+
+function inferredVoiceType(file: File) {
+  const extension = file.name.match(/\.([^.]+)$/)?.[1]?.toLowerCase();
+  return extension ? voiceFormats.get(extension) : undefined;
+}
+
+// Keep in step with Main's parseVoiceCloneForm. The file picker filter can be bypassed.
+export function voiceReferenceError(file: File | null) {
+  if (!file) return null;
+  if (file.size < 1_024 || file.size > 15 * 1_024 * 1_024) {
+    return "Voice reference must be between 1 KB and 15 MB.";
+  }
+  const type = file.type.toLowerCase().split(";")[0]?.trim();
+  const supported = type
+    ? ["audio/wav", "audio/wave", "audio/x-wav", "audio/mpeg", "audio/flac", "audio/ogg"].includes(type)
+    : inferredVoiceType(file);
+  return supported ? null : "Choose a WAV, MP3, FLAC or OGG recording.";
 }
 
 export function cloneReadiness(input: {
@@ -113,7 +143,7 @@ export function cloneReadiness(input: {
   readonly sampleText: string;
 }) {
   return [
-    input.file !== null,
+    input.file !== null && !voiceReferenceError(input.file),
     input.referenceText.trim().length >= 3,
     input.sampleText.trim().length >= 3,
   ];
@@ -236,7 +266,11 @@ export function voiceCloneSignature(characterId: string, draft: VoiceCloneDraft)
 
 export function voiceCloneForm(draft: VoiceCloneDraft) {
   const form = new FormData();
-  form.set("audio", draft.file, draft.file.name);
+  // An untyped file becomes application/octet-stream on the wire. Preserve
+  // explicit types so an unsupported recording cannot pass by extension alone.
+  const { file } = draft;
+  const type = !file.type && inferredVoiceType(file);
+  form.set("audio", type ? file.slice(0, file.size, type) : file, file.name);
   form.set("language", draft.language);
   form.set("referenceText", draft.referenceText.trim());
   form.set("sampleText", draft.sampleText.trim());

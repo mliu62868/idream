@@ -33,6 +33,7 @@ import {
   voicePreviewRequestBody,
   voicePreviewSignature,
   voiceProfileName,
+  voiceReferenceError,
   voiceReferenceTranscriptHelp,
   voiceResetSignature,
   voiceRuntimeMessage,
@@ -101,10 +102,15 @@ describe("character voice state derivation", () => {
   });
 
   it("keeps a live clone on the clone path and otherwise leads with official voices", () => {
-    expect(defaultVoiceModel(profile, "ready")).toBe("clone");
-    expect(defaultVoiceModel({ ...profile, presetVoiceId: "anna" }, "ready")).toBe("official");
-    expect(defaultVoiceModel(null, "unavailable")).toBe("official");
-    expect(defaultVoiceModel(null, "inactive")).toBe("clone");
+    expect(defaultVoiceModel(profile, "ready", "ready")).toBe("clone");
+    expect(defaultVoiceModel({ ...profile, presetVoiceId: "anna" }, "ready", "ready")).toBe("official");
+    expect(defaultVoiceModel(null, "unavailable", "inactive")).toBe("official");
+    expect(defaultVoiceModel(null, "inactive", "ready")).toBe("clone");
+  });
+
+  it("opens the available path when the default one cannot produce a voice", () => {
+    expect(defaultVoiceModel(profile, "ready", "cloning_disabled")).toBe("official");
+    expect(defaultVoiceModel(null, "unavailable", "ready")).toBe("clone");
   });
 
   it("resolves the live preset from the pinned profile or the inherited Pocket default", () => {
@@ -136,13 +142,27 @@ describe("character voice state derivation", () => {
     expect(archivedVoiceProfiles(voice).map((entry) => entry.id)).toEqual(["archived"]);
     expect(terminalVoiceProfileIds(voice.activeProfile, voice.history)).toEqual([profile.id, "archived"]);
     expect(terminalVoiceProfileIds(null, [candidate])).toEqual([]);
-    expect(isTerminalVoiceProfile(voice, profile.id)).toBe(true);
-    expect(isTerminalVoiceProfile(voice, "archived")).toBe(true);
-    expect(isTerminalVoiceProfile(voice, "candidate")).toBe(false);
+    expect(isTerminalVoiceProfile(voice, profile)).toBe(true);
+    expect(isTerminalVoiceProfile(voice, archived)).toBe(true);
+    expect(isTerminalVoiceProfile(voice, candidate)).toBe(false);
+    expect(isTerminalVoiceProfile(voice, { id: "unknown", version: profile.version })).toBe(false);
+    expect(isTerminalVoiceProfile(voice, { id: "not-read-yet", version: profile.version + 1 })).toBe(false);
+    expect(isTerminalVoiceProfile(voiceWith({ candidateProfile: candidate, history: [
+      { ...archived, version: candidate.version + 1 },
+    ] }), candidate)).toBe(false);
+  });
+
+  it("rejects unusable references and accepts the formats Main recognizes", () => {
+    const samples = new Uint8Array(1_024);
+    expect(voiceReferenceError(new File(["tiny"], "a.wav"))).toContain("1 KB");
+    expect(voiceReferenceError(new File([new Uint8Array(15 * 1_024 * 1_024 + 1)], "a.wav"))).toContain("15 MB");
+    expect(voiceReferenceError(new File([samples], "a.mp3", { type: "text/plain" }))).toContain("WAV");
+    expect(voiceReferenceError(new File([samples], "a.MP3"))).toBeNull();
+    expect(voiceReferenceError(new File([samples], "a", { type: "audio/x-wav" }))).toBeNull();
   });
 
   it("counts clone inputs that are ready", () => {
-    const file = new File(["audio"], "reference.wav");
+    const file = new File([new Uint8Array(1_024)], "reference.wav");
     expect(cloneReadiness({ file: null, referenceText: " ab ", sampleText: "" })).toEqual([false, false, false]);
     expect(cloneReadiness({ file, referenceText: "abc", sampleText: "  hello " })).toEqual([true, true, true]);
   });
@@ -205,6 +225,26 @@ describe("character voice request construction", () => {
     expect(form.get("referenceText")).toBe("spoken words");
     expect(form.get("sampleText")).toBe("hello there");
     expect(form.get("delivery")).toBe(JSON.stringify(draft.delivery));
+  });
+
+  it.each([
+    ["take.WAV", "", "audio/wav"],
+    ["take.mp3", "", "audio/mpeg"],
+    ["take.flac", "", "audio/flac"],
+    ["take.ogg", "", "audio/ogg"],
+    ["typed.wav", "audio/x-wav", "audio/x-wav"],
+  ])("sends the correct multipart MIME without changing the recording for %s", async (name, type, expectedType) => {
+    const file = new File([new Uint8Array(1_024).fill(42)], name, { type });
+    expect(voiceReferenceError(file)).toBeNull();
+    const form = voiceCloneForm({
+      file, language: "en", referenceText: "spoken words", sampleText: "hello there",
+      delivery: baseVoice.systemDefaults.delivery,
+    });
+    const decoded = await new Request("https://example.test", { method: "POST", body: form }).formData();
+    const received = decoded.get("audio") as File;
+    expect(received.type).toBe(expectedType);
+    expect(received.name).toBe(name);
+    expect(await received.arrayBuffer()).toEqual(await file.arrayBuffer());
   });
 
   it("routes official auditions through the Pocket character preset scope", () => {

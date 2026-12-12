@@ -1,54 +1,11 @@
 "use client";
 
-// SPEC: Character Asset Studio 底部的首张肖像简报编辑器与「最近 Run / 技术血缘」折叠区 —— 只吃 props。
-// INTENT: 从 CharacterAssetStudio.tsx 原样移出，纯机械搬运，没有任何行为改动。
 import type { CharacterWorkspaceDetail, CreativeRun, CreativeRunDetail } from "@idream/shared/admin";
-import type { Dispatch, MouseEvent, SetStateAction } from "react";
-import { WorkspaceButton, textAreaClass } from "@/features/operations/WorkspaceUi";
+import type { MouseEvent } from "react";
+import { WorkspaceButton } from "@/features/operations/WorkspaceUi";
 import { adminDateLocale, useAdminI18n } from "@/components/admin/i18n";
 import { cn } from "@/lib/utils";
 import { isCharacterAssetPurpose, purposeConfig, type CharacterAssetPurpose } from "./character-asset-studio-authority";
-
-type PurposeText = Record<CharacterAssetPurpose, string>;
-
-export function BootstrapBriefEditor({
-  activePurpose,
-  briefs,
-  mutationContextLocked,
-  setBriefs,
-}: {
-  activePurpose: CharacterAssetPurpose;
-  briefs: PurposeText;
-  mutationContextLocked: boolean;
-  setBriefs: Dispatch<SetStateAction<PurposeText>>;
-}) {
-  const { t } = useAdminI18n();
-  const activeConfig = purposeConfig[activePurpose];
-  return (
-    <details className="rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4">
-      <summary className="cursor-pointer text-sm font-semibold">
-        {t("Adjust the creative brief")}
-      </summary>
-      <p className="mt-2 text-xs leading-5 text-[var(--ad-text-muted)]">
-        {t(
-          "Keep intent human-readable. Identity, references, workflow, and route stay automatic.",
-        )}
-      </p>
-      <textarea
-        aria-label={`${t(activeConfig.label)} ${t("creative brief")}`}
-        className={`${textAreaClass} mt-3`}
-        disabled={mutationContextLocked}
-        onChange={(event) =>
-          setBriefs((current) => ({
-            ...current,
-            [activePurpose]: event.target.value,
-          }))
-        }
-        value={briefs[activePurpose]}
-      />
-    </details>
-  );
-}
 
 export function CharacterAssetRunHistory({
   activePurpose,

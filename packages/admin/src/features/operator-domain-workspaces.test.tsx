@@ -77,9 +77,9 @@ describe("Character and Creative operator workspaces", () => {
     );
     expect(html).toContain("Characters");
     expect(html).not.toContain("Portfolio &amp; Projects");
-    expect(html).toContain("Search characters");
+    expect(html).toContain('aria-label="Search characters"');
     expect(html).not.toContain("Search authority");
-    expect(html).toContain("Search name, description, or character ID");
+    expect(html).toContain('placeholder="Name, description or ID"');
     expect(html).not.toContain("Character stage");
     expect(html).not.toContain("Project phase");
     expect(html).toContain('aria-label="Character operations filters"');

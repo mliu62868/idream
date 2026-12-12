@@ -53,7 +53,6 @@ import {
   draftKey,
   firstIncompleteCharacterCreateStep,
   initialDraft,
-  isCharacterCreateStepComplete,
   isRecord,
   pinDraftToUrl,
   readLocalDraft,
@@ -99,6 +98,7 @@ export function CharacterCreateWizard({
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [quickSaveMissing, setQuickSaveMissing] = useState<string[] | null>(null);
   const [templateRequest, setTemplateRequest] = useState<string | null>(null);
+  const [draftSession, setDraftSession] = useState(0);
   const [authority, setAuthority] =
     useState<CharacterProjectDraftAuthority | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("Not saved");
@@ -117,6 +117,7 @@ export function CharacterCreateWizard({
   const authorityRef = useRef<CharacterProjectDraftAuthority | null>(null);
   const resumeTargetRef = useRef<string | null | undefined>(undefined);
   const lastSavedKeyRef = useRef<string | null>(null);
+  const localSnapshotRef = useRef<string | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const userEditedRef = useRef(false);
   const previousStepRef = useRef(step);
@@ -149,6 +150,9 @@ export function CharacterCreateWizard({
     setLastSavedKey(lastSavedKeyRef.current);
     setAuthority(resumed.authority);
     setDraft(resumed.draft);
+    setDraftSession((value) => value + 1);
+    setValidationAttemptedStep(null);
+    setQuickSaveMissing(null);
     setStep(firstIncompleteCharacterCreateStep(resumed.draft));
   }, []);
 
@@ -267,7 +271,7 @@ export function CharacterCreateWizard({
             return;
           }
           // INVARIANT: 标签随创建原子写入；不选标签时请求里没有这个字段，与旧请求逐字节相同。
-          const tagIds = selectedTagIdsRef.current;
+          const tagIds = canTag ? selectedTagIdsRef.current : [];
           const currentRequest = {
             ...snapshot,
             ...(tagIds.length > 0 ? { tagIds } : {}),
@@ -312,9 +316,15 @@ export function CharacterCreateWizard({
                 "reconciliation_required",
               ].includes(intent.status)
             ) {
+              if (intent.signature !== requestSignature) {
+                // 另一页的回执不拥有当前本机草稿。成功不能清除它，拒绝后也不能自动覆盖它。
+                localSnapshotRef.current = null;
+                userEditedRef.current = false;
+              }
               const recoveredDraft = draftFromCreateIntent(intent);
               if (recoveredDraft) {
                 setDraft(recoveredDraft);
+                setDraftSession((value) => value + 1);
                 setSelectedTagIds(tagIdsFromCreateIntent(intent));
                 setStep(firstIncompleteCharacterCreateStep(recoveredDraft));
               }
@@ -431,7 +441,7 @@ export function CharacterCreateWizard({
         throw cause;
       }
     },
-    [adoptServerDraft, canCreate, createIntent, createScope, finishDraftRecovery],
+    [adoptServerDraft, canCreate, canTag, createIntent, createScope, finishDraftRecovery],
   );
 
   const persist = useCallback(
@@ -493,12 +503,16 @@ export function CharacterCreateWizard({
         scope: createScope,
       });
       if (!authorityRef.current && !userEditedRef.current) {
-        const recoveredDraft =
-          draftFromCreateIntent(pendingIntent) ??
-          (pendingIntent ? null : readLocalDraft(actorId));
+        const local = readLocalDraft(actorId);
+        const recoveredDraft = pendingIntent ? draftFromCreateIntent(pendingIntent) : local?.draft;
         if (recoveredDraft) {
+          const tags = pendingIntent ? tagIdsFromCreateIntent(pendingIntent) : local?.tagIds ?? [];
+          if (local && (!pendingIntent || (
+            draftKey(local.draft) === draftKey(recoveredDraft) &&
+            JSON.stringify(tags) === JSON.stringify(local.tagIds)
+          ))) localSnapshotRef.current = local.snapshot;
           setDraft(recoveredDraft);
-          setSelectedTagIds(tagIdsFromCreateIntent(pendingIntent));
+          setSelectedTagIds(canTag || pendingIntent ? tags : []);
           setStep(
             pendingIntent
               ? 0
@@ -513,22 +527,24 @@ export function CharacterCreateWizard({
       setTemplateRequest(requestedTemplate());
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [actorId, canCreate, canResumeDraft, createScope, restoreDraft]);
+  }, [actorId, canCreate, canResumeDraft, canTag, createScope, restoreDraft]);
 
+  const hasConflict = Boolean(authority && saveState === "Conflict");
   useEffect(() => {
-    if (!authority || !characterProjectDraftSchema.safeParse(draft).success) return;
+    if (!authority || hasConflict || resumeState !== "restored" || !characterProjectDraftSchema.safeParse(draft).success) return;
     const timer = window.setTimeout(() => {
       void persist(draft, false).catch(() => undefined);
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [authority, draft, persist]);
+  }, [authority, draft, hasConflict, persist, resumeState]);
 
   useEffect(() => {
     if (authorityRef.current || createIntent || !userEditedRef.current) return;
     // Keep persistence outside the state updater: React may replay an updater.
-    const saved = saveLocalDraft(actorId, draft);
+    const saved = saveLocalDraft(actorId, draft, selectedTagIds);
+    if (saved) localSnapshotRef.current = saved;
     setSaveState(saved ? "Saved locally" : "In memory only");
-  }, [actorId, createIntent, draft]);
+  }, [actorId, createIntent, draft, selectedTagIds]);
 
   if (!canCreate && !(canResumeDraft && resumeState !== "new")) {
     return (
@@ -542,51 +558,52 @@ export function CharacterCreateWizard({
     );
   }
 
+  const issues = characterCreateStepFieldErrors(draft, 2);
+  const sectionComplete = [draft.persona, draft.visualDirection].map(
+    (section) => !Object.keys(issues).some((field) => Object.hasOwn(section, field)),
+  );
+  const fieldErrors = validationAttemptedStep === step ? issues : {};
+  const currentStepComplete = sectionComplete[step];
+
+  function focusIssue(selector: string) {
+    window.setTimeout(() => wizardRef.current?.querySelector<HTMLElement>(selector)?.focus(), 0);
+  }
+
+  function correctStep(targetStep: number) {
+    setStep(targetStep);
+    setValidationAttemptedStep(targetStep);
+    focusIssue('[aria-invalid="true"]');
+  }
+
   async function goToStep(targetStep: number) {
-    if (["checking", "restoring", "restore_failed"].includes(resumeState)) {
-      return;
-    }
-    if (targetStep <= step && !createIntent) {
+    if (createIntent || navigationLocked) return;
+    if (targetStep <= step) {
       setValidationAttemptedStep(null);
       setStep(targetStep);
       return;
     }
-    if (targetStep > step && !createIntent && !isCharacterCreateStepComplete(draft, step)) {
-      setValidationAttemptedStep(step);
-      window.setTimeout(() => {
-        wizardRef.current
-          ?.querySelector<HTMLElement>('[aria-invalid="true"]')
-          ?.focus();
-      }, 0);
-      return;
-    }
+    if (!currentStepComplete) return correctStep(step);
     // A server draft's fields are the operator's own; only a brand-new draft gets defaults.
-    const nextDraft = step === 0 && targetStep > 0 && !createIntent && !authorityRef.current
-      ? withVisualDirectionDefaults(draft)
-      : draft;
+    const nextDraft = authorityRef.current ? draft : withVisualDirectionDefaults(draft);
     if (nextDraft !== draft) {
       userEditedRef.current = true;
       setDraft(nextDraft);
     }
     // Navigation to an editable section must remain possible while another
     // section is invalid. Only valid snapshots can be saved to the authority.
-    if (!createIntent && !characterProjectDraftSchema.safeParse(nextDraft).success) {
-      setValidationAttemptedStep(null);
-      setStep(targetStep);
-      return;
-    }
     try {
-      if (authorityRef.current || createIntent) {
-        await persist(nextDraft, Boolean(createIntent));
-      } else {
-        setSaveState(
-          saveLocalDraft(actorId, nextDraft) ? "Saved locally" : "In memory only",
-        );
+      if (authorityRef.current && !hasConflict && characterProjectDraftSchema.safeParse(nextDraft).success) {
+        await persist(nextDraft, false);
       }
-      setValidationAttemptedStep(null);
-      setStep(targetStep);
+      if (quickSaveMissing) {
+        setQuickSaveMissing(null);
+        correctStep(targetStep);
+      } else {
+        setValidationAttemptedStep(null);
+        setStep(targetStep);
+      }
     } catch {
-      // The persistent state and inline error explain the failure.
+      focusIssue("#character-create-save-error");
     }
   }
 
@@ -600,24 +617,21 @@ export function CharacterCreateWizard({
     ) {
       const errors = characterCreateStepFieldErrors(targetDraft, 2);
       const targetStep = Object.keys(errors).some((field) => Object.hasOwn(characterProjectDraftSchema.shape.persona.shape, field)) ? 0 : 1;
-      setStep(targetStep);
-      setValidationAttemptedStep(targetStep);
-      window.setTimeout(() => wizardRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), 0);
-      return;
+      return correctStep(targetStep);
     }
     setFinishing(true);
     try {
       await persist(targetDraft, true);
       const destination = authorityRef.current?.deepLink;
       if (destination) {
-        clearLocalDraft(actorId);
+        clearLocalDraft(actorId, localSnapshotRef.current);
         router.push(destination);
       } else {
         setFinishing(false);
       }
     } catch {
       setFinishing(false);
-      // Keep the fields and the saved request available for recovery.
+      focusIssue("#character-create-save-error");
     }
   }
 
@@ -627,7 +641,7 @@ export function CharacterCreateWizard({
   ) => {
     userEditedRef.current = true;
     setDraft((current) => ({ ...current, [section]: updateSection(current[section]) }));
-    setSaveState("Not saved");
+    if (!hasConflict) setSaveState("Not saved");
     setQuickSaveMissing(null);
   };
   const applySuggestion = (suggestion: CharacterDraftSuggestion) => {
@@ -636,6 +650,7 @@ export function CharacterCreateWizard({
     userEditedRef.current = true;
     setDraft(result.draft);
     setSaveState("Not saved");
+    setQuickSaveMissing(null);
     return result;
   };
   // A template is only a starting point: drop it from the URL once it has been read.
@@ -650,11 +665,9 @@ export function CharacterCreateWizard({
   // INTENT: 固定特征仍放在第 2 步——它是外貌的一部分，和「一句话外貌」「画面氛围」一起填才说得清；
   //         挪进人设步只会让第 1 步混进视觉字段。运营要的是可预判，按钮常驻 + 点击即知缺什么就够了。
   const quickSave = () => {
-    if (!isCharacterCreateStepComplete(draft, 0)) {
+    if (!currentStepComplete) {
       setQuickSaveMissing(null);
-      setValidationAttemptedStep(0);
-      window.setTimeout(() => wizardRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), 0);
-      return;
+      return correctStep(0);
     }
     // A server draft's fields are the operator's own; only a brand-new draft gets defaults.
     const target = authority ? draft : withVisualDirectionDefaults(draft);
@@ -672,13 +685,10 @@ export function CharacterCreateWizard({
     }
     void finish(target);
   };
-  const currentLabel = steps[step];
-  const fieldErrors =
-    validationAttemptedStep === step
-      ? Object.fromEntries(Object.entries(characterCreateStepFieldErrors(draft, 2))
-        .filter(([field]) => Object.hasOwn(step === 0 ? draft.persona : draft.visualDirection, field)))
-      : {};
-  const currentStepComplete = isCharacterCreateStepComplete(draft, step) && Object.keys(fieldErrors).length === 0;
+  const needsReconciliation = createIntent && (
+    createIntent.status === "reconciliation_required" ||
+    !characterProjectCreateRequestSchema.safeParse(createIntent.requestSnapshot).success
+  );
   const navigationLocked =
     finishing ||
     saveState === "Saving" ||
@@ -690,6 +700,8 @@ export function CharacterCreateWizard({
   const startNewCharacter = () => {
     const url = new URL(window.location.href);
     url.searchParams.delete("draft");
+    url.searchParams.delete("template");
+    setTemplateRequest(null);
     window.history.replaceState(
       null,
       "",
@@ -711,7 +723,10 @@ export function CharacterCreateWizard({
     setDraft(draftFromCreateIntent(pendingIntent) ?? initialDraft);
     setSelectedTagIds(tagIdsFromCreateIntent(pendingIntent));
     setQuickSaveMissing(null);
-    if (!pendingIntent) clearLocalDraft(actorId);
+    if (!pendingIntent) clearLocalDraft(actorId, localSnapshotRef.current);
+    localSnapshotRef.current = null;
+    setDraftSession((value) => value + 1);
+    setRecoveryNotice(null);
     setStep(0);
     setValidationAttemptedStep(null);
     setError(
@@ -726,7 +741,8 @@ export function CharacterCreateWizard({
 
   return (
     <section
-      className="mx-auto max-w-4xl"
+      aria-label={t(authority ? "Private server draft" : "Private draft setup")}
+      className="mx-auto min-w-0 max-w-4xl"
       data-testid="character-create-wizard"
       ref={wizardRef}
     >
@@ -735,135 +751,68 @@ export function CharacterCreateWizard({
         title: t("Discard draft?"), requireReason: false, submitLabel: t("Discard draft"),
         onSubmit: async () => { startNewCharacter(); setDiscardLocalDraftOpen(false); },
       }} /> : null}
-      <Link className="mb-4 inline-flex min-h-11 items-center gap-2 text-sm font-medium underline underline-offset-4" href="/admin/characters">
-        <ArrowLeft aria-hidden="true" className="h-4 w-4" /> {t("Back to characters")}
-      </Link>
-      <header className="rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4 sm:p-6">
-        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--ad-text-muted)]">
-          {t("Character Studio ·")}{" "}
-          {authority ? t("Private server draft") : t("Private draft setup")}
-        </p>
-        <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h2 className="text-2xl font-semibold">{t("Create Character")}</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[var(--ad-text-muted)]">
-              {authority
-                ? t(
-                    "Changes to this private draft autosave. Nothing goes live until a Release is published.",
-                  )
-                : t(
-                    "Define the Character and their appearance, then save a private draft.",
-                  )}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4 text-sm">
+        <Link className="inline-flex min-h-11 items-center gap-2 font-medium text-[var(--ad-text-muted)] hover:text-[var(--ad-ink)]" href="/admin/characters">
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" /> {t("Back to characters")}
+        </Link>
+        {canCreate && resumeState === "new" && !createIntent && (draftKey(draft) !== draftKey(initialDraft) || selectedTagIds.length > 0) ? (
+          <button
+            className="min-h-11 font-medium text-[var(--ad-text-muted)] hover:text-[var(--ad-red-text)]"
+            disabled={navigationLocked}
+            onClick={() => setDiscardLocalDraftOpen(true)}
+            type="button"
+          >
+            {t("Discard draft")}
+          </button>
+        ) : null}
+      </div>
+      <div className="rounded-t-xl border border-b-0 border-[var(--ad-border)] bg-[var(--ad-surface)] p-4 sm:p-6">
+        <header>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl font-semibold tracking-tight">{t("Create Character")}</h2>
             <SaveIndicator state={authority && saveState === "Saved" && draftKey(draft) !== lastSavedKey ? "Not saved" : saveState} />
-            {canCreate && !authority && !createIntent && draftKey(draft) !== draftKey(initialDraft) ? (
-              <WorkspaceButton disabled={navigationLocked} onClick={() => setDiscardLocalDraftOpen(true)}>{t("Discard draft")}</WorkspaceButton>
-            ) : null}
           </div>
-        </div>
-        <ol
-          className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2"
-          aria-label={t("Character creation progress")}
-        >
-          {steps.map((label, index) => (
-            <li
-              key={label}
-            >
-              <button
-                aria-current={index === step ? "step" : undefined}
-                className={cn(
-                  "flex min-h-11 w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ad-ink)] disabled:opacity-50",
-                  index === step ? "border-[var(--ad-ink)] font-semibold" : "border-[var(--ad-border)] text-[var(--ad-text-muted)] enabled:hover:bg-black/[0.03]",
-                )}
-                disabled={navigationLocked || Boolean(createIntent)}
-                onClick={() => void goToStep(index)}
-                type="button"
-              >
-                <span className="tabular-nums">{index + 1}.</span>
-                {t(label)}
-                {isCharacterCreateStepComplete(draft, index) ? <Check aria-hidden="true" className="ml-auto h-4 w-4" /> : null}
-              </button>
-            </li>
-          ))}
-        </ol>
-      </header>
-
-      <div className="mt-4 rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-4 sm:p-6">
-        <h2 className="text-lg font-semibold focus:outline-none" id="character-create-current-step" tabIndex={-1}>{t(currentLabel)}</h2>
-        <p className="mt-1 text-xs text-[var(--ad-text-muted)]">
-          {authority
-            ? t("Private server draft · version {version}", {
-                version: authority.projectVersion,
-              })
-            : t("This draft stays on this browser until you save the character.")}
-        </p>
-        <fieldset
-          className="mt-5"
-          disabled={
-            ["checking", "restoring"].includes(resumeState) ||
-            finishing ||
-            Boolean(createIntent)
-          }
-        >
-          {step === 0 && canCreate && !authority && !createIntent && resumeState === "new" ? (
-            <CharacterCreatePrefill
-              gender={draft.persona.gender}
-              initialTemplateId={templateRequest}
-              onApply={applySuggestion}
-              onInitialTemplateConsumed={consumeTemplateRequest}
-              style={draft.visualDirection.style}
-            />
-          ) : null}
-          {step === 0 ? (
-            <PersonaStep draft={draft} errors={fieldErrors} update={update} />
-          ) : null}
-          {step === 1 ? (
-            <div className="space-y-4">
-              <VisualStep draft={draft} errors={fieldErrors} update={update} />
-              <details className="rounded-lg border border-[var(--ad-border)] p-3">
-                <summary className="cursor-pointer text-sm font-semibold">{t("Review draft")}</summary>
-                <p className="mt-2 text-sm font-semibold">{draft.persona.name}</p>
-                <p className="mt-1 whitespace-pre-wrap break-words text-sm">{draft.persona.characterPromise}</p>
-                <p className="mt-2 whitespace-pre-wrap break-words text-sm">{draft.persona.firstMessage}</p>
-                <details className="mt-3" data-testid="character-create-soul-preview">
-                  <summary className="cursor-pointer text-xs font-semibold">{t("SOUL.md · exact Agent prompt")}</summary>
-                  <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap text-xs leading-6">
-                    {renderCharacterSoulMarkdown(draft.persona)}
-                  </pre>
-                </details>
-              </details>
-              {/* SPEC: 标签只随首次创建原子写入。恢复的服务端草稿已是存在的角色，标签整组替换写入且这里
-                  没有预载现有标签，在此补写会覆盖原有标签；已存在角色的标签统一在「人设 → 目录设置」管理。 */}
-              {canTag && !authority ? <CharacterCreateTagPicker onChange={setSelectedTagIds} selected={selectedTagIds} /> : null}
-              {canTag && authority ? (
-                <p className="text-xs text-[var(--ad-text-muted)]" data-testid="character-create-tags-elsewhere">
-                  {t("This draft already exists. Manage its tags on the Persona tab after saving.")}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-        </fieldset>
-        <p
-          className={cn(
-            "mt-4 text-xs",
-            currentStepComplete
-              ? "text-[var(--ad-green-text)]"
-              : "text-[var(--ad-text-muted)]",
-          )}
-          id="character-create-step-requirements"
-        >
-          {currentStepComplete
-            ? t("Required information complete.")
-            : validationAttemptedStep === step
-              ? t("Correct the highlighted fields to continue.")
-              : t(stepRequirements[step])}
-        </p>
+          <p className="mt-1 text-xs leading-5 text-[var(--ad-text-muted)]">
+            {authority
+              ? t("Private server draft · version {version}", { version: authority.projectVersion })
+              : t("This draft stays on this browser until you save the character.")}
+          </p>
+          <ol
+            className="mb-5 mt-3 grid grid-cols-2 border-b border-[var(--ad-border)]"
+            aria-label={t("Character creation progress")}
+          >
+            {steps.map((label, index) => (
+              <li key={label}>
+                <h3
+                  className="scroll-mt-24 focus:outline-none"
+                  id={index === step ? "character-create-current-step" : undefined}
+                  tabIndex={-1}
+                >
+                  <button
+                    aria-current={index === step ? "step" : undefined}
+                    className={cn(
+                      "-mb-px flex min-h-11 w-full items-center justify-center gap-1.5 border-b-2 py-2 text-sm transition-colors disabled:opacity-60",
+                      index === step ? "border-[var(--ad-ink)] font-semibold" : "border-transparent text-[var(--ad-text-muted)] enabled:hover:text-[var(--ad-ink)]",
+                    )}
+                    disabled={navigationLocked || Boolean(createIntent)}
+                    onClick={() => void goToStep(index)}
+                    type="button"
+                  >
+                    <span aria-hidden="true" className="tabular-nums">{index + 1}.</span>
+                    {t(label)}
+                    {sectionComplete[index] ? <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--ad-green-text)]" /> : null}
+                  </button>
+                </h3>
+              </li>
+            ))}
+          </ol>
+        </header>
         {error ? (
           <div
-            className="mt-4 rounded-md bg-[var(--ad-red-bg)] p-3 text-sm text-[var(--ad-red-text)]"
+            className="mb-4 scroll-mt-24 rounded-md bg-[var(--ad-red-bg)] p-3 text-sm text-[var(--ad-red-text)]"
+            id="character-create-save-error"
             role="alert"
+            tabIndex={-1}
           >
             <CharacterCreateError error={error} draftNotResumable={draftNotResumable} />
           </div>
@@ -871,7 +820,7 @@ export function CharacterCreateWizard({
         {/* INTENT: 409 后本页持有的 projectVersion 已过期，之后每次 autosave 都会再撞 409；
             唯一出路是取回服务端最新版本，所以把恢复入口放在冲突旁边，而不是让运营刷新整页。 */}
         {authority && saveState === "Conflict" ? (
-          <div className="mt-4 rounded-lg border border-[var(--ad-border)] p-3">
+          <div className="mb-4 rounded-lg border border-[var(--ad-border)] p-3">
             <p className="text-sm font-semibold">
               {t("This draft was updated elsewhere.")}
             </p>
@@ -887,14 +836,14 @@ export function CharacterCreateWizard({
         ) : null}
         {recoveryNotice ? (
           <p
-            className="mt-4 rounded-md bg-[var(--ad-green-bg)] p-3 text-sm text-[var(--ad-green-text)]"
+            className="mb-4 rounded-md bg-[var(--ad-green-bg)] p-3 text-sm text-[var(--ad-green-text)]"
             role="status"
           >
-            {recoveryNotice}
+            {t(recoveryNotice)}
           </p>
         ) : null}
         {resumeState === "restore_failed" ? (
-          <div className="mt-4 rounded-lg border border-[var(--ad-border)] p-3">
+          <div className="mb-4 rounded-lg border border-[var(--ad-border)] p-3">
             <p className="text-sm font-semibold">
               {t("The requested server draft was not restored.")}
             </p>
@@ -935,13 +884,10 @@ export function CharacterCreateWizard({
         ) : null}
         {createIntent ? (
           <p
-            className="mt-4 rounded-md bg-[var(--ad-yellow-bg)] p-3 text-sm text-[var(--ad-yellow-text)]"
+            className="mb-4 rounded-md bg-[var(--ad-yellow-bg)] p-3 text-sm text-[var(--ad-yellow-text)]"
             role="status"
           >
-            {createIntent.status === "reconciliation_required" ||
-            !characterProjectCreateRequestSchema.safeParse(
-              createIntent.requestSnapshot,
-            ).success
+            {needsReconciliation
               ? t(
                   "This saved request is aged or no longer matches the active contract. Reconcile its server receipt before editing or creating another Character.",
                 )
@@ -950,85 +896,134 @@ export function CharacterCreateWizard({
                 )}
           </p>
         ) : null}
-      </div>
-        <footer className="sticky bottom-0 z-10 mt-4 rounded-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] p-3 sm:p-4">
-          <p className="mb-3 text-xs text-[var(--ad-text-muted)]">
-            {t(authority ? "Saved changes stay private until you publish the character." : "Save a private draft and continue to the portrait.")}
-          </p>
-          {step === 0 && quickSaveMissing ? (
-            <div
-              className="mb-3 rounded-md bg-[var(--ad-yellow-bg)] p-3 text-sm text-[var(--ad-yellow-text)]"
-              data-testid="character-create-quick-save-missing"
-              id="character-create-quick-save-missing"
-              role="alert"
-            >
-              <p className="font-semibold">{t("Before saving, the visual direction still needs:")}</p>
-              <ul className="mt-1 list-disc pl-5">
-                {quickSaveMissing.map((message) => <li key={message}>{t(message)}</li>)}
-              </ul>
-              <button
-                className="mt-2 min-h-11 font-medium underline underline-offset-4"
-                onClick={() => void goToStep(1)}
-                type="button"
-              >
-                {t("Add it in visual direction")}
-              </button>
+        <fieldset
+          aria-labelledby="character-create-current-step"
+          className="min-w-0"
+          disabled={
+            ["checking", "restoring", "restore_failed"].includes(resumeState) ||
+            finishing ||
+            Boolean(createIntent)
+          }
+        >
+          {step === 0 && canCreate && !authority && !createIntent && resumeState === "new" ? (
+            <CharacterCreatePrefill
+              key={draftSession}
+              gender={draft.persona.gender}
+              initialTemplateId={templateRequest}
+              onApply={applySuggestion}
+              onInitialTemplateConsumed={consumeTemplateRequest}
+              style={draft.visualDirection.style}
+            />
+          ) : null}
+          {step === 0 ? (
+            <PersonaStep draft={draft} errors={fieldErrors} update={update} />
+          ) : null}
+          {step === 1 ? (
+            <div className="space-y-4">
+              <VisualStep key={draftSession} draft={draft} errors={fieldErrors} update={update} />
+              <details className="border-t border-[var(--ad-border)] pt-2">
+                <summary className="cursor-pointer text-sm font-semibold leading-10">{t("Review draft")}</summary>
+                <p className="whitespace-pre-wrap break-words text-sm">{draft.persona.characterPromise}</p>
+                <p className="mt-3 text-xs font-semibold text-[var(--ad-text-muted)]">{t("Opening message")}</p>
+                <p className="mt-1 whitespace-pre-wrap break-words rounded-md bg-[var(--ad-surface-subtle)] p-3 text-sm">{draft.persona.firstMessage}</p>
+                <details className="mt-3" data-testid="character-create-soul-preview">
+                  <summary className="cursor-pointer text-xs font-semibold">{t("SOUL.md · exact Agent prompt")}</summary>
+                  <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap text-xs leading-6">
+                    {renderCharacterSoulMarkdown(draft.persona)}
+                  </pre>
+                </details>
+              </details>
+              {/* SPEC: 标签只随首次创建原子写入。恢复的服务端草稿已是存在的角色，标签整组替换写入且这里
+                  没有预载现有标签，在此补写会覆盖原有标签；已存在角色的标签统一在「人设 → 目录设置」管理。 */}
+              {canTag && !authority ? <CharacterCreateTagPicker
+                onChange={(tags) => {
+                  userEditedRef.current = true;
+                  setSelectedTagIds(tags);
+                }}
+                selected={selectedTagIds}
+              /> : null}
+              {canTag && authority ? (
+                <p className="text-xs text-[var(--ad-text-muted)]" data-testid="character-create-tags-elsewhere">
+                  {t("This draft already exists. Manage its tags on the Persona tab after saving.")}
+                </p>
+              ) : null}
             </div>
           ) : null}
-          <div className="flex items-center justify-between gap-3">
-          <WorkspaceButton
-            disabled={step === 0 || navigationLocked}
-            onClick={() => {
-              void goToStep(Math.max(0, step - 1));
-            }}
+        </fieldset>
+        <p
+          className={cn(
+            "mt-4 text-xs",
+            currentStepComplete
+              ? "text-[var(--ad-green-text)]"
+              : "text-[var(--ad-text-muted)]",
+          )}
+          id="character-create-step-requirements"
+          role="status"
+        >
+          {currentStepComplete
+            ? t("Required information complete.")
+            : validationAttemptedStep === step
+              ? t("Correct the highlighted fields to continue.")
+              : t(stepRequirements[step])}
+        </p>
+      </div>
+      <footer className="sticky bottom-0 z-10 rounded-b-xl border border-[var(--ad-border)] bg-[var(--ad-surface)] px-4 py-3 sm:px-6">
+        {step === 0 && quickSaveMissing ? (
+          <div
+            className="mb-2 flex flex-wrap items-center justify-between gap-x-3 rounded-md bg-[var(--ad-yellow-bg)] px-3 py-2 text-sm text-[var(--ad-yellow-text)]"
+            data-testid="character-create-quick-save-missing"
+            id="character-create-quick-save-missing"
+            role="alert"
           >
-            <ArrowLeft className="h-4 w-4" /> {t("Back")}
-          </WorkspaceButton>
-          {step < steps.length - 1 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {step === 0 && !createIntent ? (
-                <WorkspaceButton
-                  aria-describedby={quickSaveMissing ? "character-create-quick-save-missing" : undefined}
-                  disabled={navigationLocked}
-                  onClick={quickSave}
-                >
-                  <Check className="h-4 w-4" /> {t("Save private draft")}
-                </WorkspaceButton>
-              ) : null}
+            <p className="flex-1 basis-52">{quickSaveMissing.map((message) => t(message)).join(" ")}</p>
+            <button
+              className="min-h-10 font-medium underline underline-offset-4"
+              onClick={() => void goToStep(1)}
+              type="button"
+            >
+              {t("Add it in visual direction")}
+            </button>
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {step === 1 && !createIntent ? (
+            <WorkspaceButton className="max-sm:order-1" disabled={navigationLocked} onClick={() => void goToStep(0)}>
+              <ArrowLeft aria-hidden="true" className="h-4 w-4" /> {t("Back")}
+            </WorkspaceButton>
+          ) : null}
+          {!createIntent && !quickSaveMissing ? (
+            <p className="basis-full text-xs leading-5 text-[var(--ad-text-muted)] sm:flex-1 sm:basis-40">
+              {t(authority ? "Saved changes stay private until you publish the character." : "Save a private draft and continue to the portrait.")}
+            </p>
+          ) : null}
+          <div className={cn("ml-auto flex items-stretch gap-2 max-sm:order-2", step === 0 && "max-sm:w-full")}>
+            {step === 0 && !createIntent ? (
               <WorkspaceButton
-                aria-describedby="character-create-step-requirements"
-                disabled={navigationLocked}
-                onClick={() => void goToStep(1)}
-                tone="primary"
+                aria-describedby={quickSaveMissing ? "character-create-quick-save-missing" : undefined}
+                className="max-sm:flex-1 max-sm:px-2"
+                disabled={navigationLocked || hasConflict}
+                onClick={quickSave}
               >
-                {createIntent
-                  ? createIntent.status === "reconciliation_required" ||
-                    !characterProjectCreateRequestSchema.safeParse(
-                      createIntent.requestSnapshot,
-                    ).success
-                    ? t("Reconcile saved request")
-                    : t("Resume Character creation")
-                  : t("Continue to visual direction")}{" "}
-                <ArrowRight className="h-4 w-4" />
+                {t("Save private draft")}
               </WorkspaceButton>
-            </div>
-          ) : (
+            ) : null}
             <WorkspaceButton
               aria-describedby="character-create-step-requirements"
-              disabled={navigationLocked}
-              onClick={() => void finish()}
+              className="max-sm:flex-1 max-sm:px-2"
+              disabled={navigationLocked || (step === 1 && hasConflict)}
+              onClick={() => step === 0 && !createIntent ? void goToStep(1) : void finish()}
               tone="primary"
             >
-              <Check className="h-4 w-4" /> {t(createIntent
-                ? createIntent.status === "reconciliation_required" ||
-                  !characterProjectCreateRequestSchema.safeParse(createIntent.requestSnapshot).success
-                  ? "Reconcile saved request"
-                  : "Resume Character creation"
-                : "Save private draft")}
+              {createIntent
+                ? t(needsReconciliation ? "Reconcile saved request" : "Resume Character creation")
+                : t(step === 0 ? "Continue to visual direction" : "Save private draft")}
+              {step === 0
+                ? <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
+                : <Check aria-hidden="true" className="h-4 w-4 shrink-0" />}
             </WorkspaceButton>
-          )}
           </div>
-        </footer>
+        </div>
+      </footer>
     </section>
   );
 }

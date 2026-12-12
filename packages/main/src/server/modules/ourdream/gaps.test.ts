@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { resolveLocalBlobPath } from "@idream/shared/storage/local-blob";
 import { prisma } from "@/server/lib/db";
@@ -787,6 +787,136 @@ describe("community collections", () => {
     expect((await read(customerX)).status).toBe(403);
     // Library image of a Character outside the scope.
     expect((await read(libraryY)).status).toBe(403);
+  });
+
+  async function scopedMediaReader(kind: "voice" | "video") {
+    const operator = `${P}${kind}-operator`;
+    const token = `${operator}-token`;
+    const assigned = `${P}${kind}-assigned`;
+    const outside = `${P}${kind}-outside`;
+    await createUser({ id: operator });
+    for (const id of [assigned, outside]) await createCharacter({ id, visibility: "private" });
+    await prisma.session.create({ data: { userId: operator, token, expiresAt: new Date(Date.now() + 100_000) } });
+    const grant = await prisma.adminUserGrantBundle.create({ data: {
+      userId: operator, bundleKey: "character_creator", scope: { characterIds: [assigned] },
+      reason: "Review Character media", createdById: "seed-admin-user",
+    } });
+    const read = (id: string) => dispatchV1(new Request(`http://localhost/user-content/${Buffer.from(id).toString("base64url")}/content.${kind === "video" ? "mp4" : "wav"}`, {
+      headers: { cookie: `idream_admin_session=${token}`, "x-idream-admin-read-authority": "not_applicable" },
+    }), ["media", id, "content"]);
+    return { assigned, outside, grant, operator, read };
+  }
+
+  it("only plays completed video Run outputs of the assigned Character for a scoped creator", async () => {
+    const { assigned, outside, grant, operator, read } = await scopedMediaReader("video");
+    const id = `${assigned}-clip`;
+    const storageKey = `${id}.mp4`;
+    const file = resolveLocalBlobPath(storageKey);
+    const ownerId = "seed-admin-user";
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, id);
+    try {
+      const batch = await prisma.contentProductionBatch.create({ data: {
+        id: `${id}-run`, title: "Video by a teammate", purpose: "character_video", presetIds: [],
+        targetType: "character", targetId: assigned, lifecycleState: "closed", status: "completed", createdById: ownerId,
+      } });
+      const itemId = `${id}-item`;
+      const job = await prisma.generationJob.create({ data: {
+        id: `${id}-job`, userId: ownerId, characterId: assigned, controls: {}, presetIds: [],
+        mode: "video", sourceType: "content_production_item", sourceId: itemId, status: "completed",
+      } });
+      await prisma.mediaAsset.create({ data: {
+        id, characterId: assigned, ownerId, type: "video", contentType: "video/mp4", storageKey,
+        url: `/user-content/${Buffer.from(id).toString("base64url")}/content.mp4`, visibility: "private",
+        safetyStatus: "passed", metadata: {}, sourceJobId: job.id,
+      } });
+      // Even a matching Character and job are insufficient without the actual Run output.
+      expect((await read(id)).status).toBe(403);
+      await prisma.contentProductionItem.create({ data: {
+        id: itemId, batchId: batch.id, jobId: job.id, mediaAssetId: id, tags: [], status: "generated",
+      } });
+      const response = await read(id);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("video/mp4");
+      expect(await response.text()).toBe(id);
+      await prisma.generationJob.update({ where: { id: job.id }, data: { sourceId: "different-item" } });
+      expect((await read(id)).status).toBe(403);
+      await prisma.generationJob.update({ where: { id: job.id }, data: { sourceId: itemId } });
+      await prisma.contentProductionBatch.update({ where: { id: batch.id }, data: { targetId: outside } });
+      expect((await read(id)).status).toBe(403);
+      await prisma.contentProductionBatch.update({ where: { id: batch.id }, data: { targetId: assigned } });
+      await prisma.mediaAsset.update({ where: { id }, data: { metadata: { platformAsset: { status: "archived" } } } });
+      expect((await read(id)).status).toBe(403);
+      await prisma.mediaAsset.update({ where: { id }, data: { metadata: {} } });
+      await prisma.adminUserPermission.create({ data: {
+        userId: operator, permissionKey: "creative.run.read", effect: "revoke", reason: "No Run access", createdById: ownerId,
+      } });
+      expect((await read(id)).status).toBe(403);
+    } finally {
+      await prisma.adminUserGrantBundle.delete({ where: { id: grant.id } });
+      await prisma.contentProductionBatch.deleteMany({ where: { id: `${id}-run` } });
+      await rm(file, { force: true });
+    }
+  });
+
+  it("limits a Character-scoped operator to the assigned Character's saved voice previews", async () => {
+    const { assigned, outside, grant, operator, read } = await scopedMediaReader("voice");
+    const files: string[] = [];
+    const audio = async (id: string, characterId: string, purpose: string, providerVoiceId: string) => {
+      const storageKey = `${id}.wav`;
+      const file = resolveLocalBlobPath(storageKey);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, id);
+      files.push(file);
+      await prisma.mediaAsset.create({ data: {
+        id, characterId, ownerId: "seed-system-creator", type: "voice", contentType: "audio/wav", storageKey,
+        url: `/user-content/${Buffer.from(id).toString("base64url")}/content.wav`, visibility: "private", safetyStatus: "passed",
+        metadata: { purpose, provider: "pocket_tts", providerVoiceId },
+      } });
+      return id;
+    };
+    const profile = async (characterId: string, status: string, version: number) => {
+      const providerVoiceId = `${characterId}-v${version}`;
+      const referenceAssetId = await audio(`${providerVoiceId}-reference`, characterId, "voice_clone_reference", providerVoiceId);
+      const previewAssetId = await audio(`${providerVoiceId}-preview`, characterId,
+        status === "candidate" ? "voice_preset_preview" : "voice_clone_preview", providerVoiceId);
+      return prisma.characterVoiceProfile.create({ data: {
+        characterId, version, provider: "pocket_tts", model: "pocket", providerVoiceId, status,
+        language: "english", referenceAssetId, previewAssetId, sampleText: "Hello there.", createdById: "seed-admin-user",
+      } });
+    };
+    try {
+      const history = await profile(assigned, "archived", 1);
+      const live = await profile(assigned, "active", 2);
+      await prisma.character.update({ where: { id: assigned }, data: { voiceId: live.providerVoiceId } });
+      const candidate = await profile(assigned, "candidate", 3);
+      const other = await profile(outside, "candidate", 1);
+      for (const id of [history.previewAssetId!, live.previewAssetId!, candidate.previewAssetId!]) {
+        const sample = await read(id);
+        expect(sample.status).toBe(200);
+        expect(sample.headers.get("content-type")).toBe("audio/wav");
+        expect(await sample.text()).toBe(id);
+      }
+      const unbound = await audio(`${assigned}-unbound`, assigned, "voice_clone_preview", live.providerVoiceId);
+      for (const id of [live.referenceAssetId, unbound, other.previewAssetId!]) {
+        expect((await read(id)).status).toBe(403);
+      }
+      // A file tagged with the assigned Character still belongs to the other profile.
+      await prisma.mediaAsset.update({ where: { id: other.previewAssetId! }, data: { characterId: assigned } });
+      expect((await read(other.previewAssetId!)).status).toBe(403);
+      await prisma.mediaAsset.update({ where: { id: history.previewAssetId! }, data: { safetyStatus: "blocked" } });
+      expect((await read(history.previewAssetId!)).status).toBe(403);
+      for (const permissionKey of ["character.project.read", "character.release.read", "character.performance.read"]) {
+        const revoke = await prisma.adminUserPermission.create({ data: {
+          userId: operator, permissionKey, effect: "revoke", reason: "No workspace access", createdById: "seed-admin-user",
+        } });
+        expect((await read(candidate.previewAssetId!)).status).toBe(403);
+        await prisma.adminUserPermission.delete({ where: { id: revoke.id } });
+      }
+    } finally {
+      await prisma.adminUserGrantBundle.delete({ where: { id: grant.id } });
+      await Promise.all(files.map((file) => rm(file, { force: true })));
+    }
   });
 
   it("allows a role-user creative bundle to preview another operator's private production asset", async () => {

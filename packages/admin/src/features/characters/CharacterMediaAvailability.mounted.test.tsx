@@ -315,6 +315,35 @@ describe("Character media availability", () => {
       expect(container.querySelectorAll("article")).toHaveLength(1);
     });
 
+    it(`${kind}: a slow import refreshes the search in view, not the search from when upload began`, async () => {
+      let finish!: () => void;
+      const upload = new Promise<void>((resolve) => { finish = resolve; });
+      apiGet.mockImplementation(async (path: string) => ({
+        items: new URL(path, "http://admin.test").searchParams.has("search") ? [] : [video],
+      }));
+      adminV2Operation.mockImplementation(async (path: string, options: { query?: URLSearchParams }) =>
+        path.startsWith("POST ") ? upload : { items: options.query?.has("search") ? [] : [image] },
+      );
+      await renderLibrary(kind);
+      await waitUntil(() => container.querySelector("article") !== null);
+      const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const file = new File(["import"], kind === "images" ? "import.webp" : "import.mp4", {
+        type: kind === "images" ? "image/webp" : "video/mp4",
+      });
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+      const search = container.querySelector<HTMLInputElement>('input[placeholder^="Search"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "unmatched");
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await waitUntil(() => container.textContent?.includes(`No matching ${kind}`) === true);
+      await act(async () => finish());
+      expect(search.value).toBe("unmatched");
+      expect(container.textContent).toContain(`No matching ${kind}`);
+      expect(container.querySelector("article")).toBeNull();
+    });
+
     it(`${kind}: failed import keeps the library and lets the operator retry the same file`, async () => {
       let imports = 0;
       apiGet.mockResolvedValue({ items: [video] });

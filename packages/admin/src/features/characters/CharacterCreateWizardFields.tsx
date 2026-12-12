@@ -9,6 +9,7 @@ import type { AdminV2RequestError } from "@/lib/admin-v2-api";
 import { fieldClass, textAreaClass } from "@/features/operations/WorkspaceUi";
 import { operatorErrorCopy } from "@/components/admin/ui/request-error-copy";
 import { RequestErrorDetails } from "@/components/admin/ui/RequestErrorDetails";
+import { withVisualDirectionDefaults } from "./character-create-prefill";
 
 type Draft = CharacterProjectDraft;
 
@@ -34,13 +35,14 @@ export function SaveIndicator({ state }: { state: SaveState }) {
   const { t } = useAdminI18n();
   return (
     <span
-      className="inline-flex min-h-8 items-center gap-2 rounded-md bg-black/[0.04] px-3 text-xs font-semibold"
+      className={`inline-flex min-h-8 items-center gap-1.5 text-xs font-medium ${state === "Failed to save" || state === "Conflict" || state === "In memory only"
+        ? "text-[var(--ad-red-text)]" : "text-[var(--ad-text-muted)]"}`}
       role="status"
     >
       {state === "Saving" ? (
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      ) : state === "Saved" ? (
-        <Check className="h-3.5 w-3.5" />
+      ) : state === "Saved" || state === "Saved locally" ? (
+        <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--ad-green-text)]" />
       ) : null}
       {t(state === "Saved" ? "Saved to server" : state)}
     </span>
@@ -87,12 +89,12 @@ function Field({
   const inputId = `character-create-${name.replaceAll(".", "-")}`;
   const errorId = `${inputId}-error`;
   return (
-    <div className="text-xs font-semibold text-[var(--ad-text-muted)]">
+    <div className="min-w-0 text-sm font-medium">
       <label htmlFor={inputId}>{t(label)}</label>
       <input
         aria-describedby={error ? errorId : undefined}
         aria-invalid={error ? true : undefined}
-        className={`${fieldClass} mt-1`}
+        className={`${fieldClass} mt-1 scroll-mt-28 font-normal aria-invalid:border-[var(--ad-red-text)]`}
         id={inputId}
         max={type === "number" ? 120 : undefined}
         min={type === "number" ? 18 : undefined}
@@ -138,13 +140,13 @@ function Area({
   const inputId = `character-create-${name.replaceAll(".", "-")}`;
   const errorId = `${inputId}-error`;
   return (
-    <div className="text-xs font-semibold text-[var(--ad-text-muted)]">
+    <div className="min-w-0 text-sm font-medium">
       <label htmlFor={inputId}>{t(label)}</label>
-      {hint ? <span className="mt-0.5 block font-normal">{t(hint)}</span> : null}
+      {hint ? <span className="mt-0.5 block text-xs font-normal leading-5 text-[var(--ad-text-muted)]" id={`${inputId}-hint`}>{t(hint)}</span> : null}
       <textarea
-        aria-describedby={error ? errorId : undefined}
+        aria-describedby={error ? errorId : hint ? `${inputId}-hint` : undefined}
         aria-invalid={error ? true : undefined}
-        className={`${textAreaClass} mt-1`}
+        className={`${textAreaClass} mt-1 block scroll-mt-28 font-normal aria-invalid:border-[var(--ad-red-text)]`}
         id={inputId}
         name={name}
         onChange={(event) => onChange(event.target.value)}
@@ -179,27 +181,29 @@ export function PersonaStep({ draft, errors, update }: StepProps) {
   ) => update("persona", (current) => ({ ...current, [field]: value }));
   return (
     <div className="space-y-4">
-      <Grid>
-        <Field
-          error={errors.name}
-          label="Name"
-          name="persona.name"
-          onChange={(value) => set("name", value)}
-          placeholder={t("Mara")}
-          value={draft.persona.name}
-        />
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-[2fr_1fr_1fr]">
+        <div className="col-span-2 min-w-0 sm:col-span-1">
+          <Field
+            error={errors.name}
+            label="Name"
+            name="persona.name"
+            onChange={(value) => set("name", value)}
+            placeholder={t("Mara")}
+            value={draft.persona.name}
+          />
+        </div>
         <Field
           error={errors.age}
           label="Age (18+)"
           name="persona.age"
           onChange={(value) => set("age", Number(value))}
           type="number"
-          value={draft.persona.age}
+          value={draft.persona.age || ""}
         />
-        <label className="text-xs font-semibold text-[var(--ad-text-muted)]">
+        <label className="min-w-0 text-sm font-medium">
           {t("Gender")}
           <select
-            className={`${fieldClass} mt-1`}
+            className={`${fieldClass} mt-1 font-normal`}
             onChange={(event) =>
               set("gender", event.target.value as Draft["persona"]["gender"])
             }
@@ -208,7 +212,7 @@ export function PersonaStep({ draft, errors, update }: StepProps) {
             {GENDERS.map((gender) => <option key={gender} value={gender}>{t(GENDER_LABELS[gender])}</option>)}
           </select>
         </label>
-      </Grid>
+      </div>
       <Grid>
         <Area
           error={errors.characterPromise}
@@ -238,11 +242,6 @@ export function PersonaStep({ draft, errors, update }: StepProps) {
         required={false}
         value={draft.persona.detailsMarkdown}
       />
-      <p className="text-xs leading-5 text-[var(--ad-text-muted)]">
-        {t(
-          "The basics are rendered into SOUL.md automatically. Additional details are appended as Markdown without another schema.",
-        )}
-      </p>
     </div>
   );
 }
@@ -251,48 +250,49 @@ export function VisualStep({ draft, errors, update }: StepProps) {
   const { t } = useAdminI18n();
   // Editing must retain the trailing space/newline needed to type the next word/trait.
   const [stableTraitsText, setStableTraitsText] = useState(() => draft.visualDirection.stableTraits.join("\n"));
+  const suggested = withVisualDirectionDefaults(draft).visualDirection;
   const set = <K extends keyof Draft["visualDirection"]>(
     field: K,
     value: Draft["visualDirection"][K],
   ) => update("visualDirection", (current) => ({ ...current, [field]: value }));
   return (
-    <Grid>
-      <Area
-        error={errors.identityAnchor}
-        hint="Who they look like at a glance, and where they usually are. Every generated image starts from this; without a setting, later images stay on a plain backdrop."
-        label="Look in one line"
-        name="visualDirection.identityAnchor"
-        onChange={(value) => set("identityAnchor", value)}
-        placeholder={t("e.g. A composed late-night radio host in her thirties, at the microphone in a dim studio")}
-        value={draft.visualDirection.identityAnchor}
-      />
-      <Area
-        error={errors.stableTraits}
-        hint="What must stay the same in every image, so the character stays recognizable."
-        label="Features that never change (one per line)"
-        name="visualDirection.stableTraits"
-        onChange={(value) => {
-          setStableTraitsText(value);
-          set("stableTraits", lines(value));
-        }}
-        placeholder={t("e.g. Dark wavy hair\nWarm brown eyes\nSmall scar on the left brow")}
-        value={stableTraitsText}
-      />
-      <label className="text-xs font-semibold text-[var(--ad-text-muted)]">
-        {t("Visual style")}
-        <select
-          className={`${fieldClass} mt-1`}
-          onChange={(event) =>
-            set(
-              "style",
-              event.target.value as Draft["visualDirection"]["style"],
-            )
-          }
-          value={draft.visualDirection.style}
-        >
-          {CHARACTER_STYLES.map((style) => <option key={style} value={style}>{t(STYLE_LABELS[style])}</option>)}
-        </select>
-      </label>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 break-words font-semibold">{draft.persona.name} · {draft.persona.age}</p>
+        <label className="flex min-w-0 items-center gap-3 text-sm font-medium">
+          <span className="shrink-0">{t("Visual style")}</span>
+          <select
+            className={`${fieldClass} font-normal`}
+            onChange={(event) => set("style", event.target.value as Draft["visualDirection"]["style"])}
+            value={draft.visualDirection.style}
+          >
+            {CHARACTER_STYLES.map((style) => <option key={style} value={style}>{t(STYLE_LABELS[style])}</option>)}
+          </select>
+        </label>
+      </div>
+      <Grid>
+        <Area
+          error={errors.identityAnchor}
+          hint="Describe their appearance and usual setting."
+          label="Look in one line"
+          name="visualDirection.identityAnchor"
+          onChange={(value) => set("identityAnchor", value)}
+          placeholder={t("e.g. A composed late-night radio host in her thirties, at the microphone in a dim studio")}
+          value={draft.visualDirection.identityAnchor}
+        />
+        <Area
+          error={errors.stableTraits}
+          hint="Keep these features consistent in every shot."
+          label="Features that never change (one per line)"
+          name="visualDirection.stableTraits"
+          onChange={(value) => {
+            setStableTraitsText(value);
+            set("stableTraits", lines(value));
+          }}
+          placeholder={t("e.g. Dark wavy hair\nWarm brown eyes\nSmall scar on the left brow")}
+          value={stableTraitsText}
+        />
+      </Grid>
       <Area
         error={errors.referenceDirection}
         hint="Light, framing and mood of the first portrait."
@@ -304,7 +304,20 @@ export function VisualStep({ draft, errors, update }: StepProps) {
         )}
         value={draft.visualDirection.referenceDirection}
       />
-    </Grid>
+      {suggested !== draft.visualDirection ? (
+        <button
+          className="min-h-10 text-sm font-medium underline underline-offset-4"
+          onClick={() => update("visualDirection", () => suggested)}
+          type="button"
+        >
+          {t(suggested.identityAnchor !== draft.visualDirection.identityAnchor
+            ? suggested.referenceDirection !== draft.visualDirection.referenceDirection
+              ? "Use the first feature and default framing"
+              : "Use the first feature for the look"
+            : "Use default portrait framing")}
+        </button>
+      ) : null}
+    </div>
   );
 }
 

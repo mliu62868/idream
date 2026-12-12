@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { act } from "react";
-import type { AdminPermissionKey } from "@idream/shared/admin";
+import { expandAdminGrantBundles, type AdminPermissionKey } from "@idream/shared/admin";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -311,6 +311,76 @@ describe("Character workspace details", () => {
     }
   });
 
+  it("opens an older library image for a scoped creator without reading platform assets or generating", async () => {
+    window.history.replaceState(null, "", "/admin/characters/character-detail?tab=assets&roster=search%3DMira");
+    const source = {
+      id: "older-source", url: "/older.webp", thumbnailUrl: null, filename: "older.webp",
+      contentType: "image/webp", sizeBytes: 2048, width: 1024, height: 720,
+      createdAt: "2026-09-02T12:00:00.000Z",
+      qualification: {
+        source: "operator_upload", state: "selectable", selectablePurposes: ["character_hero"],
+        selectedPurposes: [], releaseQualifiedPurposes: [], blockers: [],
+        authority: { runId: null, itemId: null, reviewDecisionId: null, generationJobId: null },
+        review: null,
+      },
+    };
+    const detail = withCharacterWorkspaceDetail(workspace, {
+      visual: { videoSources: [{ mediaAssetId: "other", available: true, url: "/other.webp", thumbnailUrl: null }] },
+    });
+    const original = adminV2Request.getMockImplementation()!;
+    adminV2Request.mockImplementation(async (path: string, ...args: unknown[]) => {
+      if (path === "/api/v2/admin/characters/character-detail") return detail;
+      if (path.includes("/image-sources")) return {
+        items: [
+          { ...source, id: "older-source-removed", qualification: { ...source.qualification, blockers: ["asset_unavailable"] } },
+          source,
+        ], nextCursor: null,
+      };
+      return original(path, ...args);
+    });
+    await act(async () => root.render(
+      <AdminI18nProvider locale="en">
+        <CharacterWorkspace actorId="operator-a" permissions={expandAdminGrantBundles(["character_creator"])}
+          view={{ kind: "detail", id: "character-detail" }} />
+      </AdminI18nProvider>,
+    ));
+    const actions = () => [...container.querySelectorAll("article button")].filter((b) => b.textContent === "Use for video");
+    await waitUntil(() => actions().length === 1, "one usable image");
+    await act(async () => (actions()[0] as HTMLButtonElement).click());
+    const selected = () => container.querySelector<HTMLSelectElement>("#character-panel-video select")?.value;
+    await waitUntil(() => selected() === source.id, "the exact old image confirmed by this Character's library");
+    const videoTab = container.querySelector<HTMLButtonElement>("#character-tab-video")!;
+    await act(async () => videoTab.click());
+    expect(selected()).toBe(source.id);
+    expect(window.location.hash).toBe("#videoSource=older-source");
+    expect(new URLSearchParams(window.location.search).get("roster")).toBe("search=Mira");
+    expect(container.querySelector('[aria-label="Search videos"]')).toBeNull();
+    expect(container.querySelector('[data-testid="character-next-step"]')).toBeNull();
+    expect(adminV2Request.mock.calls.some(([path]) => path.startsWith("/api/v2/admin/assets"))).toBe(false);
+    expect(adminV2Request.mock.calls.some(([, opts]) => opts?.method === "POST")).toBe(false);
+
+    await act(async () => {
+      window.history.replaceState(null, "", "?tab=video#videoSource=other");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitUntil(() => selected() === "other", "same-tab history restores the other source");
+  });
+
+  it("links each draft placement to its own editor and identifies the remaining work", async () => {
+    await act(async () => root.render(
+      <AdminI18nProvider locale="en">
+        <CharacterWorkspace actorId="operator-a" permissions={permissions} view={{ kind: "detail", id: "character-detail" }} />
+      </AdminI18nProvider>,
+    ));
+    await waitUntil(() => container.querySelector("#character-panel-project") !== null, "overview");
+    const link = container.querySelector<HTMLAnchorElement>('a[href$="#character-image-placement-character_hero"]')!;
+    expect(link.textContent).toContain("Missing");
+    await act(async () => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+    expect(window.location.search).toBe("?tab=assets");
+    expect(window.location.hash).toBe("#character-image-placement-character_hero");
+    expect(container.querySelector(window.location.hash)).not.toBeNull();
+  });
+
   it.each([false, true])("requires project write for video import while keeping generation available: %s", async (canWriteProject) => {
     window.history.replaceState(null, "", "/admin/characters/character-detail?tab=video");
     const videoPermissions = new Set<AdminPermissionKey>([
@@ -606,6 +676,28 @@ describe("Character workspace details", () => {
       path === "/api/v2/admin/characters/character-detail/project" && options?.method === "POST",
     )?.[1] as { body?: Record<string, unknown> } | undefined)?.body;
     expect(body).not.toHaveProperty("reason");
+  });
+
+  it("reads a teammate's new handoff when entering release from an already open workspace", async () => {
+    await act(async () => root.render(
+      <AdminI18nProvider locale="en">
+        <CharacterWorkspace actorId="operator-a" permissions={permissions}
+          view={{ kind: "detail", id: "character-detail" }} />
+      </AdminI18nProvider>,
+    ));
+    await waitUntil(() => Boolean(container.querySelector("#character-tab-release")), "workspace tabs");
+    const previous = adminV2Request.getMockImplementation()!;
+    adminV2Request.mockImplementation(async (path: string) =>
+      path === "/api/v2/admin/characters/character-detail"
+        ? { ...workspace, handoff: {
+          id: "handoff-1", characterId: workspace.character.id, projectId: "project-1", contentVersionId: "content-1",
+          visualProfileId: null, visualProfileVersion: null, referenceSetRevisionId: null, selectableImageCount: 3,
+          note: null, createdAt: workspace.journey.asOf, createdById: "creator-1", createdByName: "Rin", drift: [],
+        } }
+        : previous(path));
+    await act(async () => container.querySelector<HTMLButtonElement>("#character-tab-release")!.click());
+    await waitUntil(() => Boolean(container.querySelector('[data-testid="character-handoff-notice"]')), "new handoff");
+    expect(container.textContent).toContain("Rin recorded a creation handoff");
   });
 
   // SPEC: choosing where an image appears lives with the images; launch preview only previews.

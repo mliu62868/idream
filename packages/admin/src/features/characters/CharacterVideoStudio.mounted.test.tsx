@@ -27,6 +27,7 @@ vi.mock("@/lib/admin-v2-api", async (importOriginal) => {
   return { ...actual, adminV2Request };
 });
 import { characterWorkspaceDetail } from "./character-workspace-fixture";
+import { CharacterVideoLibrary } from "./CharacterVideoLibrary";
 import {
   CharacterVideoStudio,
   characterVideoProgress,
@@ -343,6 +344,37 @@ describe("Character Video Studio", () => {
     expect(adminV2Request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
   });
 
+  it("lets a publisher inspect this Character's video history without write or global library access", async () => {
+    const older = { ...readyRun, id: "older-run", title: "Older video" };
+    adminV2Request.mockImplementation(async (path: string) => {
+      if (path.includes("/creative/runs?")) return { items: [readyRun, older], pageInfo: { endCursor: null, hasNextPage: false } };
+      if (path.endsWith("/older-run")) return older;
+      if (path.endsWith("/video-run-1")) return readyRun;
+      throw new Error(`Unexpected request ${path}`);
+    });
+    await act(async () => root.render(<CharacterVideoLibrary actorId="publisher" data={data}
+      canRead={false} canReadProduction canCreate={false} canImport={false} canArchive={false}
+      onCreateImage={vi.fn()} onProjectReload={vi.fn(async () => undefined)} runCommittedMutation={runCommittedMutation} />));
+    const button = (label: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === label);
+    expect(container.textContent).toContain("No video library permission");
+    expect(button("View video tasks")).toBeDefined();
+    await act(async () => button("View video tasks")!.click());
+    await waitUntil(() => Boolean(container.querySelector("video")));
+    expect(container.querySelector("aside, input, select, textarea")).toBeNull();
+    expect(button("Create video")).toBeUndefined();
+    expect(button("Import video")).toBeUndefined();
+    expect(button("Reuse motion brief")).toBeUndefined();
+    expect(button("Preview source image")).toBeUndefined();
+    const history = container.querySelector('[aria-label="Video Run history"]')!;
+    expect(history.closest("details")?.open).toBe(true);
+    await act(async () => history.querySelectorAll("button")[1].click());
+    await waitUntil(() => container.textContent?.includes(older.title) === true);
+    expect(adminV2Request.mock.calls.every(([path, options]) => path.startsWith("/api/v2/admin/creative/runs") && options.method === "GET")).toBe(true);
+    expect(runCommittedMutationSpy).not.toHaveBeenCalled();
+    await act(async () => button("Close video tasks")!.click());
+    expect(container.querySelector("video")).toBeNull();
+  });
+
   it("reloads the Character video list and selected Run once through shell refresh without replacing playback", async () => {
     adminV2Request.mockImplementation(async (path: string) => path.endsWith("/video-run-1")
       ? readyRun : { items: [readyRun], pageInfo: { endCursor: null, hasNextPage: false } });
@@ -414,6 +446,173 @@ describe("Character Video Studio", () => {
         label: "Character image {id}",
       }),
     ]);
+  });
+
+  it("previews the chosen image and never silently substitutes a missing video source", async () => {
+    const render = async (workspace: typeof data) => {
+      await act(async () => root.render(<CharacterVideoStudio
+        actorId="actor-1" data={workspace} initialSourceAssetId="source-hero"
+        onCreateImage={vi.fn()} permissions={{ create: true, read: true }} runCommittedMutation={runCommittedMutation}
+      />));
+    };
+    const create = () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Create video"));
+    await render(data);
+    await waitUntil(() => create()?.disabled === false);
+    expect(container.querySelector("select")?.value).toBe("source-hero");
+    expect(container.querySelector('img[alt="Selected video source"]')?.getAttribute("src")).toBe("/hero.webp");
+    await render(characterWorkspaceDetail({ ...data, visual: { ...data.visual, anchors: [] } }));
+    expect(container.querySelector("select")?.value).toBe("");
+    expect(create()?.disabled).toBe(true);
+    expect(container.textContent).toContain("no longer available");
+    expect(container.querySelector('img[alt="Selected video source"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[value="source-recent"]')!.click());
+    expect(container.querySelector("select")?.value).toBe("source-recent");
+    expect(container.querySelector('img[alt="Selected video source"]')?.getAttribute("src")).toBe("/recent.webp");
+    expect(adminV2Request.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+    await act(async () => create()!.click());
+    await waitUntil(() => adminV2Request.mock.calls.some(([, options]) => options?.method === "POST"));
+    expect(adminV2Request.mock.calls.find(([, options]) => options?.method === "POST")?.[1]).toMatchObject({
+      body: { referenceAssetIds: ["source-recent"] },
+    });
+  });
+
+  it.each([true, false])("restores the library handoff after automatic verification of a different source (still available: %s)", async (available) => {
+    const scope = "character-video:create:actor-1:character-video-1";
+    const request = {
+      title: readyRun.title, purpose: "character_video", targetType: "character", targetId: data.character.id,
+      profileId: characterVideoProductionRecipe.profileKey,
+      referenceAssetIds: ["source-cover"], presetIds: [], bootstrapIdentity: false,
+      orientation: readyRun.reviewContext.orientation, count: 1, brief: readyRun.reviewContext.brief,
+      consistencyMode: "balanced", priority: "normal", reason: "Create one Character video for the role library",
+    };
+    const intent = beginDurableMutationIntent({
+      scope, signature: JSON.stringify({ characterId: data.character.id, body: request }),
+      requestSnapshot: request, createIdempotencyKey: () => "verify-before-handoff",
+    });
+    updateDurableMutationIntent(intent, { status: "committed_projection_pending", committedTargetId: readyRun.id });
+    let returnDetail!: () => void;
+    adminV2Request.mockImplementation(async (path) => {
+      if (path.includes("/runs?")) return { items: [readyRun], pageInfo: { hasNextPage: false, endCursor: null } };
+      if (path.endsWith(`/runs/${readyRun.id}`)) return new Promise((resolve) => { returnDetail = () => resolve(readyRun); });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const serviceData = available ? data : characterWorkspaceDetail({ ...data, visual: { ...data.visual, anchors: [] } });
+    await act(async () => root.render(<CharacterVideoStudio
+      actorId="actor-1" data={serviceData} initialSourceAssetId="source-hero"
+      onCreateImage={vi.fn()} permissions={{ create: true, read: true }} runCommittedMutation={runCommittedMutation}
+    />));
+    await waitUntil(() => Boolean(returnDetail));
+    expect(container.querySelector("select")?.value).toBe("source-cover");
+    expect(container.querySelector("select")?.disabled).toBe(true);
+    await act(async () => returnDetail());
+    await waitUntil(() => readActiveDurableMutationIntent({ scope }) === null);
+    expect(container.querySelector("select")?.value).toBe(available ? "source-hero" : "");
+    expect(container.querySelector("select")?.disabled).toBe(false);
+    expect([...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Create video"))?.disabled).toBe(!available);
+    if (available) expect(container.querySelector('img[alt="Selected video source"]')?.getAttribute("src")).toBe("/hero.webp");
+    else expect(container.textContent).toContain("no longer available");
+    expect(adminV2Request.mock.calls.every(([, options]) => options?.method === "GET")).toBe(true);
+  });
+
+  it("copies only the motion brief from a prior video without starting a new run", async () => {
+    adminV2Request.mockImplementation(async (path) => path.includes("/runs?")
+      ? { items: [readyRun], pageInfo: { hasNextPage: false, endCursor: null } }
+      : readyRun);
+    await act(async () => root.render(<CharacterVideoStudio
+      actorId="actor-1" data={data} initialSourceAssetId="source-hero"
+      onCreateImage={vi.fn()} permissions={{ create: true, read: true }} runCommittedMutation={runCommittedMutation}
+    />));
+    const reuse = () => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Reuse motion brief"));
+    const toggle = (text: string) => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes(text));
+    await waitUntil(() => Boolean(toggle("View previous video")));
+    expect(container.querySelector('img[alt="Selected video source"]')?.getAttribute("src")).toBe("/hero.webp");
+    await act(async () => toggle("View previous video")!.click());
+    expect(container.querySelector("video")?.getAttribute("src")).toBe("/video-1.mp4");
+    await waitUntil(() => reuse()?.disabled === false);
+    expect(container.querySelector("textarea")?.value).not.toBe(readyRun.reviewContext.brief);
+    await act(async () => reuse()!.click());
+    expect(container.querySelector("textarea")?.value).toBe(readyRun.reviewContext.brief);
+    expect(container.querySelector("select")?.value).toBe("source-hero");
+    expect(adminV2Request.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+  });
+
+  it("sends operators to confirm an unknown video outcome even when an older success is on screen", async () => {
+    const unresolved = characterWorkspaceDetail({
+      ...data,
+      mediaOperations: {
+        ...data.mediaOperations,
+        operations: [
+          data.mediaOperations.operations[0],
+          { ...data.mediaOperations.operations[1], requestId: "video-unconfirmed", status: "unknown", operationsHref: "/admin/ops/jobs?job=video-unconfirmed" },
+          data.mediaOperations.operations[2],
+        ],
+      },
+    });
+    adminV2Request.mockImplementation(async (path) => path.includes("/runs?")
+      ? { items: [readyRun], pageInfo: { hasNextPage: false, endCursor: null } }
+      : readyRun);
+    const render = (workspace: typeof data) => act(async () => root.render(<CharacterVideoStudio
+      actorId="actor-1" data={workspace}
+      onCreateImage={vi.fn()} permissions={{ create: true, read: true }} runCommittedMutation={runCommittedMutation}
+    />));
+    await render(unresolved);
+    await waitUntil(() => Boolean(container.querySelector("video")));
+    const action = (label: string) => [...container.querySelectorAll("button")].find((button) => button.textContent?.includes(label));
+    expect(action("Generation result awaiting confirmation")?.disabled).toBe(true);
+    expect(container.querySelector('a[href="/admin/ops/jobs?job=video-unconfirmed"]')).not.toBeNull();
+    expect(action("Create video")).toBeUndefined();
+    await render(data);
+    await waitUntil(() => action("Create video")?.disabled === false);
+    expect(adminV2Request.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+  });
+
+  it.each(["failed", "ready"])("keeps an unknown attempt locked across history until its own Run confirms %s", async (resolution) => {
+    // A provider timeout can mark the job failed before the attempt is reconciled.
+    // The workspace still has the previous status, and the list never carries item states.
+    const unknown = {
+      ...pendingRun, executionOutcome: "failed", counts: { ...pendingRun.counts, failed: 1 },
+      items: [{ ...pendingRun.items[0], executionState: "unknown", status: "failed" }],
+    };
+    const resolved = resolution === "ready" ? readyRun : {
+      ...unknown, items: [{ ...unknown.items[0], executionState: "failed" }],
+    };
+    const historical = { ...readyRun, id: "video-history", title: "An older video" };
+    let phase: "unknown" | "offline" | "confirmed" = "unknown";
+    const reload = vi.fn(async () => undefined);
+    adminV2Request.mockImplementation(async (path) => {
+      if (path.includes("/creative/runs?")) return {
+        items: [phase === "confirmed" ? resolved : unknown, historical],
+        pageInfo: { endCursor: null, hasNextPage: false },
+      };
+      if (path.endsWith("/video-history")) return historical;
+      if (path.endsWith("/video-run-1")) {
+        if (phase === "offline") throw new Error("Missing run details");
+        return phase === "confirmed" ? resolved : unknown;
+      }
+      throw new Error(`Unexpected request ${path}`);
+    });
+    await act(async () => root.render(<CharacterVideoStudio actorId="actor-1" data={data}
+      onCreateImage={vi.fn()} onProjectReload={reload} permissions={{ create: true, read: true }}
+      runCommittedMutation={runCommittedMutation} />));
+    const action = (label: string) => [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === label);
+    const refresh = () => act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click());
+    const locked = () => action("Generation result awaiting confirmation")?.disabled;
+    await waitUntil(() => container.textContent?.includes("Generation result awaiting confirmation") === true);
+    expect(locked()).toBe(true);
+    expect(action("Create video")).toBeUndefined();
+    expect(reload).toHaveBeenCalledOnce();
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('[aria-label="Video Run history"] button')[1].click());
+    await waitUntil(() => Boolean(container.querySelector("video")));
+    expect(locked()).toBe(true);
+    phase = "offline";
+    await refresh();
+    expect(locked()).toBe(true);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Character video runs could not be refreshed");
+    phase = "confirmed";
+    await refresh();
+    await waitUntil(() => action("Create video")?.disabled === false);
+    expect(container.textContent).toContain("An older video");
+    expect(adminV2Request.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   });
 
   it("blocks a new video while a Run is active even when completed history is selected, then allows creation after completion", async () => {
@@ -806,17 +1005,21 @@ describe("Character Video Studio", () => {
       return { items: [], pageInfo: { endCursor: null, hasNextPage: false } };
     });
     await act(async () => root.render(
-      <CharacterVideoStudio actorId="actor-1" data={data} onCreateImage={vi.fn()}
+      <CharacterVideoStudio actorId="actor-1" data={data} initialSourceAssetId="source-hero" onCreateImage={vi.fn()}
         permissions={{ create: true, read: true }} runCommittedMutation={runCommittedMutation} />,
     ));
     const label = status === "outcome_unknown" ? "Resume video creation"
       : status === "committed_projection_pending" ? "Verify created video" : "Reconcile saved video request";
     const resume = () => [...container.querySelectorAll("button")].find(button => button.textContent?.trim() === label);
     await waitUntil(() => resume()?.disabled === false);
+    expect(container.querySelector("select")?.value).toBe("source-cover");
+    expect(container.querySelector<HTMLButtonElement>('button[value="source-hero"]')?.disabled).toBe(true);
+    expect(container.textContent).not.toContain("Estimated cost: 100 DC");
     expect(container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(request.brief);
     expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
     await act(async () => resume()!.click());
     await waitUntil(() => readActiveDurableMutationIntent({ scope }) === null);
+    expect(container.querySelector("select")?.value).toBe("source-hero");
     expect(container.textContent).toContain(request.title);
     expect(container.textContent).toContain("Video request in progress");
     const creates = adminV2Request.mock.calls.filter(([path, options]) => path === "/api/v2/admin/creative/runs" && options?.method === "POST");

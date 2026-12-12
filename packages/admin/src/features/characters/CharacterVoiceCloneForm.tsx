@@ -5,8 +5,8 @@ import {
   type CharacterWorkspaceDetail,
   type FishAudioDeliverySettings,
 } from "@idream/shared/admin";
-import { AudioLines, Upload } from "lucide-react";
-import { useState, type FormEvent, type RefObject } from "react";
+import { AudioLines, Upload, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { useAdminI18n } from "@/components/admin/i18n";
 import type { OperatorErrorCopy } from "@/components/admin/ui/request-error-copy";
 import { WorkspaceButton, textAreaClass } from "@/features/operations/WorkspaceUi";
@@ -16,10 +16,12 @@ import {
   cloneReadiness,
   cloneStatusDetail,
   defaultCloneSampleText,
+  voiceReferenceError,
   voiceReferenceTranscriptHelp,
   type ModelStatus,
 } from "./character-voice-model";
 import { ActionErrorAlert, InlineAlert } from "./CharacterVoiceAlerts";
+import { CharacterVoiceScript } from "./CharacterVoiceScript";
 
 export type VoiceCloneDraftState = ReturnType<typeof useCharacterVoiceCloneDraft>;
 
@@ -81,6 +83,9 @@ export function CharacterVoiceCloneForm({
 }) {
   const { t } = useAdminI18n();
   const voice = data.voice;
+  const disabled = !canWrite || cloneStatus !== "ready" || busy;
+  const fileError = voiceReferenceError(draft.file);
+  const transcriptTooShort = draft.referenceText.length > 0 && !draft.readiness[1];
   return (
     <form id="voice-candidate-builder" onSubmit={onSubmit}>
       {cloneStatus !== "ready" ? (
@@ -88,48 +93,69 @@ export function CharacterVoiceCloneForm({
           <InlineAlert tone="warn">{t(cloneStatusDetail(voice.provider, cloneStatus) ?? "")}</InlineAlert>
         </div>
       ) : null}
-      <div className="grid gap-6 px-5 pt-6 sm:px-6 lg:grid-cols-2">
-        <section aria-labelledby="voice-reference-identity" className="min-w-0 space-y-4">
+      <div className="space-y-4 px-4 pt-4 sm:px-5">
+        <section aria-labelledby="voice-reference-identity" className="min-w-0">
           <h4 className="text-sm font-semibold text-[var(--ad-ink)]" id="voice-reference-identity">
-            {t("Reference identity")}
+            {t("Voice reference audio")}
           </h4>
-          <div className="text-xs font-semibold text-[var(--ad-text-muted)]">
-            <span>{t("Voice reference audio")}</span>
-            <input
-              accept=".wav,.mp3,.flac,.ogg,audio/wav,audio/mpeg,audio/flac,audio/ogg"
-              aria-describedby="character-voice-reference-help"
-              className="sr-only"
-              disabled={!canWrite || cloneStatus !== "ready" || busy}
-              id="character-voice-reference"
-              name="audio"
-              onChange={(event) => draft.setFile(event.target.files?.[0] ?? null)}
-              ref={fileInputRef}
-              type="file"
-            />
-            <div className="mt-1 flex min-h-11 items-center rounded-md border border-[var(--ad-border)] bg-[var(--ad-surface)] p-1">
+          <div className="mt-1.5 grid items-center gap-2 @2xl:grid-cols-2">
+            <div className="flex min-h-11 min-w-0 items-center rounded-md border border-[var(--ad-border)] p-1 focus-within:ring-2 focus-within:ring-[var(--ad-ink)]">
+              <input
+                accept=".wav,.mp3,.flac,.ogg,audio/wav,audio/mpeg,audio/flac,audio/ogg"
+                aria-describedby="character-voice-reference-help"
+                aria-invalid={!!fileError}
+                className="sr-only"
+                disabled={disabled}
+                id="character-voice-reference"
+                name="audio"
+                onChange={(event) => draft.setFile(event.target.files?.[0] ?? null)}
+                ref={fileInputRef}
+                type="file"
+              />
               <label
                 className={cn(
-                  "inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded px-3 text-xs font-semibold text-[var(--ad-ink)] hover:bg-black/[0.04]",
-                  (!canWrite || cloneStatus !== "ready" || busy) && "cursor-not-allowed opacity-50",
+                  "inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded px-2 text-sm font-semibold text-[var(--ad-ink)] hover:bg-black/[0.04]",
+                  disabled && "cursor-not-allowed opacity-50",
                 )}
                 htmlFor="character-voice-reference"
               >
                 <Upload aria-hidden="true" className="h-3.5 w-3.5" />
                 {t("Choose audio")}
               </label>
-              <span className="min-w-0 truncate px-3 font-normal text-[var(--ad-ink)]">
+              <span className="min-w-0 flex-1 truncate px-2 text-xs text-[var(--ad-text)]" title={draft.file?.name}>
                 {draft.file?.name ?? t("No audio selected")}
               </span>
+              {draft.file ? (
+                <button
+                  aria-label={t("Remove recording")}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded hover:bg-black/[0.04]"
+                  disabled={disabled}
+                  onClick={() => {
+                    draft.setFile(null);
+                    if (fileInputRef.current) fileInputRef.current.value = "";
+                  }}
+                  type="button"
+                >
+                  <X aria-hidden="true" className="h-4 w-4" />
+                </button>
+              ) : null}
             </div>
-            <span className="mt-1 block font-normal" id="character-voice-reference-help">
-              {t("WAV, MP3, FLAC, or OGG · maximum 15 MB")}
-            </span>
+            {draft.file && !fileError ? <ReferencePreview file={draft.file} /> : null}
           </div>
-          <label className="block text-xs font-semibold text-[var(--ad-text-muted)]">
+          <p className="mt-1 text-xs text-[var(--ad-text-muted)]" id="character-voice-reference-help">
+            {fileError ? (
+              <span className="text-[var(--ad-red-text)]" role="alert">{t(fileError)}</span>
+            ) : draft.file ? t("The recording stays on this device until you submit.") : t("WAV, MP3, FLAC or OGG · 1 KB to 15 MB")}
+          </p>
+        </section>
+        <div className="grid gap-4 @2xl:grid-cols-2">
+          <label className="block min-w-0 text-sm font-semibold text-[var(--ad-ink)]">
             {t("Reference transcript")}
             <textarea
-              className={`${textAreaClass} mt-1 min-h-32`}
-              disabled={!canWrite || cloneStatus !== "ready" || busy}
+              aria-describedby="voice-reference-transcript-help"
+              aria-invalid={transcriptTooShort}
+              className={cn(textAreaClass, "mt-1.5 min-h-28 font-normal")}
+              disabled={disabled}
               id="character-voice-reference-transcript"
               maxLength={2_000}
               name="referenceText"
@@ -137,33 +163,24 @@ export function CharacterVoiceCloneForm({
               placeholder={t("Enter the exact words spoken in the reference recording.")}
               value={draft.referenceText}
             />
-            <span className="mt-1 block font-normal">
-              {t(voiceReferenceTranscriptHelp(voice.provider, voice.runtimeModel))}
+            <span className="block text-xs font-normal text-[var(--ad-text-muted)]" id="voice-reference-transcript-help">
+              {transcriptTooShort ? (
+                <span className="text-[var(--ad-red-text)]">{t("Enter at least 3 characters from the recording.")}</span>
+              ) : t(voiceReferenceTranscriptHelp(voice.provider, voice.runtimeModel))}
             </span>
           </label>
-        </section>
-        <section aria-labelledby="voice-clone-preview" className="min-w-0 space-y-4">
-          <h4 className="text-sm font-semibold text-[var(--ad-ink)]" id="voice-clone-preview">
-            {t("Preview script")}
-          </h4>
-          <label className="block text-xs font-semibold text-[var(--ad-text-muted)]">
-            <span className="sr-only">{t("Preview script")}</span>
-            <textarea
-              className={`${textAreaClass} min-h-32`}
-              disabled={!canWrite || busy}
-              id="character-voice-preview-script"
-              maxLength={500}
-              name="sampleText"
-              onChange={(event) => draft.setSampleText(event.target.value)}
-              value={draft.sampleText}
-            />
-          </label>
-        </section>
+          <CharacterVoiceScript
+            disabled={disabled}
+            onChange={draft.setSampleText}
+            value={draft.sampleText}
+            voice={voice}
+          />
+        </div>
       </div>
       {voice.provider === "fish_audio" ? (
         <section
           aria-labelledby="character-performance-direction"
-          className="mx-5 mt-6 border-t border-[var(--ad-border)] pt-5 sm:mx-6"
+          className="mx-4 mt-4 border-t border-[var(--ad-border)] pt-4 sm:mx-5"
         >
           <h4 className="text-sm font-semibold text-[var(--ad-ink)]" id="character-performance-direction">
             {t("Voice delivery")}
@@ -172,7 +189,7 @@ export function CharacterVoiceCloneForm({
             <VoiceDeliveryEditor
               delivery={draft.delivery}
               runtimeModel={voice.runtimeModel}
-              disabled={!canWrite || busy}
+              disabled={disabled}
               onChange={draft.setDelivery}
               t={t}
             />
@@ -184,15 +201,17 @@ export function CharacterVoiceCloneForm({
           <ActionErrorAlert copy={actionError} t={t} />
         </div>
       ) : null}
-      <div className="mt-6 flex flex-col gap-3 border-t border-[var(--ad-border)] bg-[var(--ad-surface-subtle)]/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <p className="text-sm text-[var(--ad-text-muted)]">
-          {t("{done} of {total} required inputs ready", {
-            done: draft.readyCount,
-            total: draft.readiness.length,
-          })}
+      <div className="mt-4 flex flex-col gap-3 border-t border-[var(--ad-border)] bg-[var(--ad-surface-subtle)]/60 px-4 py-3 sm:px-5 @xl:flex-row @xl:items-center @xl:justify-between">
+        <p className="text-sm text-[var(--ad-text-muted)]" role="status">
+          {draft.ready
+            ? t("Save as a candidate for review. The live voice stays the same.")
+            : t("{done} of {total} required inputs ready", {
+              done: draft.readyCount,
+              total: draft.readiness.length,
+            })}
         </p>
         <WorkspaceButton
-          disabled={!canWrite || cloneStatus !== "ready" || busy || !draft.ready}
+          disabled={disabled || !draft.ready}
           tone="primary"
           type="submit"
         >
@@ -205,5 +224,29 @@ export function CharacterVoiceCloneForm({
         </WorkspaceButton>
       </div>
     </form>
+  );
+}
+
+function ReferencePreview({ file }: { file: File }) {
+  const { t } = useAdminI18n();
+  const ref = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const audio = ref.current;
+    if (!audio) return;
+    const url = URL.createObjectURL(file);
+    audio.src = url;
+    return () => {
+      audio.pause();
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+  return (
+    <audio
+      aria-label={t("Reference recording preview")}
+      className="h-10 w-full min-w-0"
+      controls
+      preload="metadata"
+      ref={ref}
+    />
   );
 }

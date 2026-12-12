@@ -62,6 +62,12 @@ import {
 } from "./discovery";
 import { effectiveCharacterScopes, effectivePermissions } from "@/server/admin/effective-permissions";
 import { characterImageLibraryAsset } from "@/server/modules/admin-v2/characters/image-sources";
+import {
+  operationalCharacterWhere,
+  operationalContentProductionBatchWhere,
+  operationalGenerationJobWhere,
+  operationalMediaAssetWhere,
+} from "@/server/modules/metric-data-scope";
 import { resolveCommunityCampaignPlacements } from "./community-campaigns";
 import { currentModerationEffectOwner } from "@/server/modules/admin-v2/moderation/moderation-effect";
 import { listActiveTemplates } from "./character-templates";
@@ -4224,13 +4230,60 @@ async function contentMedia(request: Request, id: string, variant: MediaContentV
   return contentMediaAsset(request, await assertReadableMediaAsset(id, user.id), variant);
 }
 
-// SPEC: 角色级权限包（创作者 / 发布运营）能读被分配角色图库里的图片字节。
-// INTENT: 图库列表（image-sources）要 character.project.read + creative.run.read，且两者都按角色收窄；
-//         图片本身走共享媒体 URL，只认全局的 content.asset.read / creative.asset.read，
-//         于是范围内的运营能列出图却加载不出来。这里用同一对权限、同一个角色范围放行。
-// INVARIANT: 只放行「在其角色运营图库里」的图片（与 image-sources 列表同一成员条件），且该角色
-//            落在两项权限范围交集内。用户私有生成物、未过安全检查的素材即使带同一 characterId 也不放行。
-const CHARACTER_IMAGE_LIBRARY_READ = ["character.project.read", "creative.run.read"] as const;
+// A scoped operator can access the image library and the Character's video Runs,
+// not every asset tagged with that Character (which includes private customer media).
+const CHARACTER_PRODUCTION_READ = ["character.project.read", "creative.run.read"] as const;
+// Saved samples are part of GET /api/v2/admin/characters/:id. Rendering a fresh
+// catalog sample has its own permission and never grants access to private files.
+const CHARACTER_VOICE_PREVIEW_READ = ["character.project.read", "character.release.read", "character.performance.read"] as const;
+
+async function characterVideoRunAsset(id: string, characterId: string) {
+  const item = await prisma.contentProductionItem.findUnique({
+    where: {
+      mediaAssetId: id,
+      status: { in: ["generated", "approved", "published"] },
+      batch: operationalContentProductionBatchWhere({
+        purpose: "character_video", targetType: "character", targetId: characterId,
+        lifecycleState: { in: ["active", "closed"] }, status: { not: "archived" },
+      }),
+      job: { is: operationalGenerationJobWhere({
+        characterId, mode: "video", sourceType: "content_production_item", status: "completed",
+      }) },
+      mediaAsset: { is: operationalMediaAssetWhere({
+        characterId, type: "video", deletedAt: null, safetyStatus: "passed",
+        character: { is: operationalCharacterWhere({ deletedAt: null }) },
+      }) },
+    },
+    select: { id: true, job: { select: { id: true, sourceId: true } }, mediaAsset: true },
+  });
+  const asset = item?.mediaAsset;
+  if (!asset || !item.job || item.job.sourceId !== item.id || item.job.id !== asset.sourceJobId) return null;
+  return isMediaAssetOperationalForAuthority(asset.metadata) && resolveMediaAssetBlobLocator(asset) ? asset : null;
+}
+
+async function characterVoicePreviewAsset(id: string, characterId: string) {
+  const asset = await prisma.mediaAsset.findFirst({
+    where: operationalMediaAssetWhere({
+      id, characterId, type: "voice", contentType: "audio/wav", deletedAt: null, safetyStatus: "passed",
+      character: { is: operationalCharacterWhere({ deletedAt: null }) },
+      voiceReferenceProfiles: { none: {} },
+    }),
+    include: {
+      voicePreviewProfiles: {
+        where: { status: { in: ["active", "candidate", "archived"] } },
+        select: { characterId: true, provider: true, providerVoiceId: true },
+      },
+    },
+  });
+  if (!asset?.characterId || !asset.storageKey?.trim() || !isMediaAssetOperationalForAuthority(asset.metadata)) return null;
+  const metadata = jsonRecord(asset.metadata);
+  if (metadata.purpose !== "voice_preset_preview" && metadata.purpose !== "voice_clone_preview") return null;
+  // A matching Character or a preview label alone cannot authorize a recording.
+  return asset.voicePreviewProfiles.some((profile) =>
+    profile.characterId === asset.characterId && profile.provider === metadata.provider &&
+    profile.providerVoiceId === metadata.providerVoiceId
+  ) ? asset : null;
+}
 
 async function characterScopedOperatorMediaAsset(
   userId: string,
@@ -4238,15 +4291,25 @@ async function characterScopedOperatorMediaAsset(
   permissions: ReadonlySet<string>,
   id: string,
 ) {
-  if (!CHARACTER_IMAGE_LIBRARY_READ.every((key) => permissions.has(key))) return null;
-  const asset = await characterImageLibraryAsset(id);
-  if (!asset?.characterId) return null;
-  const scopes = await effectiveCharacterScopes(userId, role, [...CHARACTER_IMAGE_LIBRARY_READ]);
-  const inScope = CHARACTER_IMAGE_LIBRARY_READ.every((key) => {
-    const scope = scopes.get(key);
-    return scope === null || (scope !== undefined && scope.has(asset.characterId!));
+  if (!permissions.has("character.project.read")) return null;
+  const asset = await prisma.mediaAsset.findFirst({
+    where: { id, deletedAt: null },
+    select: { type: true, characterId: true },
   });
-  return inScope ? asset : null;
+  if (!asset?.characterId) return null;
+  const { characterId, type } = asset;
+  const required = type === "voice" ? CHARACTER_VOICE_PREVIEW_READ : CHARACTER_PRODUCTION_READ;
+  if (!required.every((key) => permissions.has(key))) return null;
+  const scopes = await effectiveCharacterScopes(userId, role, required);
+  const inScope = required.every((key) => {
+    const scope = scopes.get(key);
+    return scope === null || scope?.has(characterId);
+  });
+  if (!inScope) return null;
+  if (type === "image") return characterImageLibraryAsset(id, characterId);
+  if (type === "video") return characterVideoRunAsset(id, characterId);
+  if (type === "voice") return characterVoicePreviewAsset(id, characterId);
+  return null;
 }
 
 type MediaContentVariant = "original" | "thumbnail" | "poster";

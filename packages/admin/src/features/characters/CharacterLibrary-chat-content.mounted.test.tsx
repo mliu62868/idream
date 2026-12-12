@@ -54,19 +54,26 @@ describe.each(["image", "video"] as const)("real %s library to chat editor inter
     expect(container.querySelector('[aria-label="Chat media library"]')).toBeNull();
   });
 
-  it("opens chat content from the full Character workspace with its real ancestor handlers", async () => {
+  async function mountWorkspace(openFromLibrary = true) {
     const data = characterWorkspaceDetail({ visual: { identityBootstrap: { allowed: false } } });
     const tab = mediaType === "image" ? "assets" : "video";
-    window.history.replaceState(null, "", `/admin/characters/${data.character.id}?tab=${tab}`);
+    if (openFromLibrary) window.history.replaceState(null, "", `/admin/characters/${data.character.id}?tab=${tab}`);
     const original = request.getMockImplementation()!;
     request.mockImplementation(async (path: string, ...args: unknown[]) => {
       if (path === `/api/v2/admin/characters/${data.character.id}`) return data;
+      if (path.includes("/media-library") && !path.includes("sourceAssetId=")) return {
+        ...result, items: [{
+          ...result.visualIdentity, mediaType, sourceAssetId: "another", id: "entry-b", url: "/other.webp",
+          status: "draft", revision: 1, facts: [], absentFacts: [], nudity: "none", description: "By the river",
+        }],
+      };
       if (path.includes("/collaboration/")) return { items: [], actors: [], watcherIds: [], pageInfo: { endCursor: null, hasNextPage: false } };
       if (path.includes("/creative/runs?")) return { items: [], pageInfo: { endCursor: null, hasNextPage: false } };
       return original(path, ...args);
     });
     const permissions = new Set<AdminPermissionKey>(["character.project.read", "character.release.read", "character.performance.read", "character.project.write", "character.release.publish", "creative.run.read", "creative.run.write", "creative.run.review", "creative.asset.read", "content.asset.read"]);
     await act(async () => root.render(<StrictMode><AdminI18nProvider locale="en"><CharacterWorkspace actorId="operator" permissions={permissions} view={{ kind: "detail", id: data.character.id }} /></AdminI18nProvider></StrictMode>));
+    if (!openFromLibrary) return;
     await waitUntil(() => [...container.querySelectorAll("button")].some(button => button.textContent === "Set up chat content"));
     const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Set up chat content")!;
     await act(async () => button.click());
@@ -75,5 +82,60 @@ describe.each(["image", "video"] as const)("real %s library to chat editor inter
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("chat");
     expect(container.querySelector('#character-tab-chat')?.getAttribute("aria-selected")).toBe("true");
     expect(container.querySelector('[aria-label="Chat media type"] [aria-pressed="true"]')?.textContent).toBe(mediaType === "image" ? "Images" : "Videos");
+  }
+
+  const description = () => container.querySelector<HTMLTextAreaElement>('[aria-label="Chat description editor"] textarea');
+
+  it("keeps edits when clicking the active media type again", async () => {
+    await mountWorkspace();
+    const field = description()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Unsubmitted changes");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Chat media type"] [aria-pressed="true"]')!.click());
+    expect(description()?.value).toBe("Unsubmitted changes");
+    expect(window.location.hash).toContain(source.id);
+  });
+
+  it("opens a different entry on the first click after arriving from the gallery", async () => {
+    await mountWorkspace();
+    const other = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("By the river"))!;
+    await act(async () => other.click());
+    expect(description()?.value).toBe("By the river");
+    expect(window.location.hash).not.toContain(source.id);
+  });
+
+  it("stops showing a pending description when history leaves its source", async () => {
+    const previous = request.getMockImplementation()!;
+    const pending = Promise.withResolvers<typeof result>();
+    request.mockImplementation((path: string, ...args: unknown[]) =>
+      path.includes("sourceAssetId=") ? pending.promise : previous(path, ...args));
+    window.history.replaceState(null, "", `?tab=chat#chatSource=${source.id}&mediaType=${mediaType}`);
+    await mountWorkspace(false);
+    await waitUntil(() => Boolean(container.textContent?.includes("Loading chat description"))
+      && request.mock.calls.some(([path]) => path.includes("sourceAssetId=")));
+    await act(async () => {
+      window.history.replaceState(null, "", "?tab=chat");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await act(async () => pending.resolve(result));
+    expect(container.textContent).not.toContain("Loading chat description");
+    expect(description()).toBeNull();
+  });
+
+  it("resolves a reloaded gallery link against this character and clears a stale selection on history changes", async () => {
+    const id = characterWorkspaceDetail().character.id;
+    window.history.replaceState(null, "", `/admin/characters/${id}?tab=chat#chatSource=${source.id}&mediaType=${mediaType}`);
+    await mountWorkspace(false);
+    await waitUntil(() => Boolean(description()));
+    expect(request.mock.calls.some(([path]) => path.includes("sourceAssetId=" + source.id))).toBe(true);
+    await act(async () => {
+      window.history.replaceState(null, "", `?tab=chat#chatSource=removed&mediaType=${mediaType}`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(description()).toBeNull();
+    await waitUntil(() => Boolean(container.textContent?.includes("This source is no longer in this character's library.")));
+    expect(request.mock.calls.some(([path]) => path.includes("sourceAssetId=removed"))).toBe(false);
   });
 });

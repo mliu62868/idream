@@ -1,6 +1,6 @@
 "use client";
 
-import type { KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 import { useAdminI18n } from "@/components/admin/i18n";
 import type { CharacterWorkspaceTab } from "@/features/image-workflow-transport";
 import { fieldClass } from "@/features/operations/WorkspaceUi";
@@ -80,6 +80,17 @@ export function CharacterWorkspaceNav({
   onSelectTab: (next: Tab) => void;
 }) {
   const { t } = useAdminI18n();
+  const tabList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // 深链和手机横屏切换也应看得见当前页。只移动横向标签栏，不抢正文的滚动位置。
+    const list = tabList.current;
+    const button = document.getElementById(`character-tab-${tab}`);
+    if (!list || !button || !list.clientWidth) return;
+    const bounds = list.getBoundingClientRect();
+    const target = button.getBoundingClientRect();
+    if (target.left < bounds.left) list.scrollLeft += target.left - bounds.left;
+    if (target.right > bounds.right) list.scrollLeft += target.right - bounds.right;
+  }, [tab]);
   const onTabKey = (
     event: KeyboardEvent<HTMLButtonElement>,
     current: number,
@@ -125,6 +136,7 @@ export function CharacterWorkspaceNav({
       </label>
       <div
         className="mt-4 hidden items-end overflow-x-auto border-b border-[var(--ad-border)] sm:flex"
+        ref={tabList}
         role="tablist"
         aria-label={t("Character workspace")}
       >
@@ -145,7 +157,7 @@ export function CharacterWorkspaceNav({
               <span
                 aria-hidden="true"
                 className={cn(
-                  "px-3 pt-1 text-[11px] font-semibold uppercase tracking-wide",
+                  "px-2 pt-1 text-[11px] 2xl:px-3 font-semibold uppercase tracking-wide",
                   activeArea ? "text-[var(--ad-ink)]" : "text-[var(--ad-text-muted)]",
                 )}
                 id={groupLabelId}
@@ -159,7 +171,7 @@ export function CharacterWorkspaceNav({
                     aria-describedby={area === "overview" ? undefined : groupLabelId}
                     aria-selected={tab === item}
                     className={cn(
-                      "min-h-11 shrink-0 border-b-2 px-3 text-sm focus-visible:outline focus-visible:outline-2",
+                      "min-h-11 shrink-0 border-b-2 px-2 text-sm 2xl:px-3 focus-visible:outline focus-visible:outline-2",
                       tab === item
                         ? "border-[var(--ad-ink)] font-semibold text-[var(--ad-ink)]"
                         : "border-transparent text-[var(--ad-text-muted)] hover:text-[var(--ad-ink)]",

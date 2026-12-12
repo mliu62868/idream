@@ -39,9 +39,11 @@ export function ReleaseChangeSummary({
   const summary = releasePreviewChangeSummary(data.preview.changedFields, previouslyPublished);
   const message = summary.firstRelease
     ? "First release — nothing is live yet."
-    : summary.labels.length
-      ? "{count} areas differ from the current release."
-      : "Draft matches the current release.";
+    : summary.labels.length === 1
+      ? "One change since the current release."
+      : summary.labels.length
+        ? "{count} areas differ from the current release."
+        : "Draft matches the current release.";
   const baseline = data.preview.live ?? data.preview.comparison;
   const { draft, changedFields } = data.preview;
   const textChanges = baseline ? [

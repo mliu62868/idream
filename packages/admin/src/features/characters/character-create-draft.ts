@@ -2,6 +2,7 @@ import {
   characterProjectCreateRequestSchema,
   characterProjectDraftSchema,
   characterProjectProductionReadyDraftSchema,
+  characterTagIdsSchema,
   type CharacterProjectDraft,
 } from "@idream/shared/admin";
 import { CHARACTER_STYLES, GENDERS, isCatalogMember } from "@idream/shared/catalog";
@@ -100,28 +101,38 @@ export function readLocalDraft(actorId: string) {
     );
     if (!currentRaw) return null;
     const value: unknown = JSON.parse(currentRaw);
-    return isRecoverableLocalDraft(value) ? value : null;
+    if (!isRecoverableLocalDraft(value)) return null;
+    // 本机的标签随表单一起恢复，不能混进严格校验的服务端草稿。
+    const tags = characterTagIdsSchema.safeParse("tagIds" in value ? value.tagIds : undefined);
+    return {
+      draft: { persona: value.persona, visualDirection: value.visualDirection },
+      tagIds: tags.success ? tags.data : [],
+      snapshot: currentRaw,
+    };
   } catch {
     return null;
   }
 }
 
-export function saveLocalDraft(actorId: string, draft: Draft): boolean {
-  if (typeof window === "undefined") return false;
+export function saveLocalDraft(actorId: string, draft: Draft, tagIds: readonly string[]) {
+  if (typeof window === "undefined") return null;
   try {
     const key = localDraftStorageKey(actorId);
-    const serialized = JSON.stringify(draft);
+    const serialized = JSON.stringify(tagIds.length ? { ...draft, tagIds } : draft);
     window.localStorage.setItem(key, serialized);
-    return window.localStorage.getItem(key) === serialized;
+    return window.localStorage.getItem(key) === serialized ? serialized : null;
   } catch {
     // The in-memory draft remains usable when browser storage is unavailable.
-    return false;
+    return null;
   }
 }
 
-export function clearLocalDraft(actorId: string) {
+export function clearLocalDraft(actorId: string, snapshot: string | null) {
+  if (!snapshot) return;
   try {
-    window.localStorage.removeItem(localDraftStorageKey(actorId));
+    // 完成一个服务端草稿，或等待创建回执时另一页已更新本机草稿，都不应误删它。
+    const key = localDraftStorageKey(actorId);
+    if (window.localStorage.getItem(key) === snapshot) window.localStorage.removeItem(key);
   } catch {
     // Nothing else is required when browser storage is unavailable.
   }

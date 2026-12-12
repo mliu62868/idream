@@ -197,6 +197,20 @@ function CharacterRoster({
   const [source, setSource] = useState<CharacterPortfolioSource | "">("");
   const [sort, setSort] = useState<CharacterPortfolioSort>(CHARACTER_PORTFOLIO_DEFAULT_SORT);
   const [layout, setLayout] = useState<"cards" | "table">("cards");
+  const layoutKey = `idream:character-roster-layout:${actorId}`;
+  useEffect(() => {
+    // 视图只属于当前操作员，链接和服务端筛选不携带这个偏好。
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrate the per-operator preference after SSR
+      setLayout(window.sessionStorage.getItem(layoutKey) === "table" ? "table" : "cards");
+    } catch { /* 浏览器可禁用会话存储，仍可在当前页切换。 */ }
+  }, [layoutKey]);
+  function changeLayout(next: typeof layout) {
+    setLayout(next);
+    try {
+      window.sessionStorage.setItem(layoutKey, next);
+    } catch { /* 视图偏好不影响筛选或角色写入。 */ }
+  }
   const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
   const [quickCommands, setQuickCommands] = useState<readonly PendingServingCommand[]>([]);
   const [quickErrors, setQuickErrors] = useState<readonly { characterId: string; name: string; message: string }[]>([]);
@@ -436,35 +450,38 @@ function CharacterRoster({
       }
       return next;
     });
+  const hasFilters = Boolean(search.trim() || lifecycle || queueView || source || sort !== CHARACTER_PORTFOLIO_DEFAULT_SORT);
   const filterForm = (
     <form
       aria-label={t("Search and filter characters")}
-      className="grid w-full gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] sm:items-center"
+      className="mt-4 grid min-w-0 grid-cols-[1fr_1fr_auto] items-center gap-2 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]"
       onSubmit={(event) => {
         event.preventDefault();
         apply();
       }}
     >
-      <label className="relative min-w-0 flex-1">
-        <span className="sr-only">{t("Search characters")}</span>
-        <Search
-          aria-hidden="true"
-          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ad-text-muted)]"
-        />
-        <input
-          aria-label={t("Search characters")}
-          className={`${fieldClass} pl-9`}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder={t("Search name, description, or character ID")}
-          value={search}
-        />
-      </label>
-      <WorkspaceButton className="whitespace-nowrap" type="submit">{t("Search")}</WorkspaceButton>
-      <label className="shrink-0 text-xs font-semibold text-[var(--ad-text-muted)]">
+      <div className="col-span-3 flex min-w-0 gap-2 md:col-span-1">
+        <label className="relative min-w-0 flex-1">
+          <span className="sr-only">{t("Search characters")}</span>
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ad-text-muted)]"
+          />
+          <input
+            aria-label={t("Search characters")}
+            className={`${fieldClass} pl-9`}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t("Name, description or ID")}
+            value={search}
+          />
+        </label>
+        <WorkspaceButton className="whitespace-nowrap" type="submit">{t("Search")}</WorkspaceButton>
+      </div>
+      <label className="min-w-0 text-xs font-medium text-[var(--ad-text-muted)]">
         <span className="sr-only">{t("Source")}</span>
         <select
           aria-label={t("Filter by source")}
-          className={fieldClass}
+          className={cn(fieldClass, "max-sm:px-2 max-sm:text-xs")}
           onChange={(event) => changeSource(event.target.value as CharacterPortfolioSource | "")}
           value={source}
         >
@@ -473,11 +490,11 @@ function CharacterRoster({
           <option value="user">{t("User-created")}</option>
         </select>
       </label>
-      <label className="shrink-0 text-xs font-semibold text-[var(--ad-text-muted)]">
+      <label className="min-w-0 text-xs font-medium text-[var(--ad-text-muted)]">
         <span className="sr-only">{t("Sort")}</span>
         <select
           aria-label={t("Sort characters")}
-          className={fieldClass}
+          className={cn(fieldClass, "max-sm:px-2 max-sm:text-xs")}
           onChange={(event) => changeSort(event.target.value as CharacterPortfolioSort)}
           value={sort}
         >
@@ -488,6 +505,36 @@ function CharacterRoster({
           ))}
         </select>
       </label>
+      <div
+        aria-label={t("Layout view")}
+        className="ml-auto inline-flex rounded-md border border-[var(--ad-border)] bg-[var(--ad-surface)]"
+        role="group"
+      >
+        <button
+          aria-label={t("Card view")}
+          aria-pressed={layout === "cards"}
+          className={cn(
+            "grid min-h-10 min-w-10 place-items-center border-r border-[var(--ad-border)]",
+            layout === "cards" ? "bg-[var(--ad-ink)] text-[var(--ad-surface)]" : "text-[var(--ad-text-muted)] hover:text-[var(--ad-ink)]",
+          )}
+          onClick={() => changeLayout("cards")}
+          type="button"
+        >
+          <LayoutGrid aria-hidden="true" className="h-4 w-4" />
+        </button>
+        <button
+          aria-label={t("Table view")}
+          aria-pressed={layout === "table"}
+          className={cn(
+            "grid min-h-10 min-w-10 place-items-center",
+            layout === "table" ? "bg-[var(--ad-ink)] text-[var(--ad-surface)]" : "text-[var(--ad-text-muted)] hover:text-[var(--ad-ink)]",
+          )}
+          onClick={() => changeLayout("table")}
+          type="button"
+        >
+          <List aria-hidden="true" className="h-4 w-4" />
+        </button>
+      </div>
     </form>
   );
 
@@ -495,17 +542,15 @@ function CharacterRoster({
     return permissionDenied("character.project.read");
   return (
     <section aria-labelledby="character-list-title">
-      <div className="flex flex-col gap-5 border-b border-[var(--ad-border)] pb-6 sm:flex-row sm:items-start sm:justify-between">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div>
-          <h2 className="text-3xl font-semibold tracking-[-0.025em]" id="character-list-title">
+          <h2 className="text-2xl font-semibold tracking-tight" id="character-list-title">
             {t("Characters")}
           </h2>
-          <p className="mt-2 text-sm text-[var(--ad-text-muted)]">
-            {t("Manage Character settings, assets, and live operations")}
-          </p>
         </div>
+        {canReadUnprepared ? <UnpreparedCharacters /> : null}
         {canCreate ? (
-          <div className="flex shrink-0 flex-wrap gap-2">
+          <div className="ml-auto flex flex-wrap gap-2">
             <CharacterBatchImport onImported={() => void refresh()} />
             <Link
               className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-[var(--ad-ink)] px-5 text-sm font-semibold text-[var(--ad-surface)] hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ad-ink)]"
@@ -517,98 +562,76 @@ function CharacterRoster({
           </div>
         ) : null}
       </div>
-      {canReadUnprepared ? <UnpreparedCharacters /> : null}
-        <div className="mt-4 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-          <div
-            aria-label={t("Character operations filters")}
-            className="inline-flex w-full shrink-0 overflow-x-auto rounded-md border border-[var(--ad-border)] bg-[var(--ad-surface)] sm:w-auto xl:w-max"
-            role="group"
-          >
-            {ROSTER_VIEWS.map(([value, label]) => (
-              <button
-                aria-pressed={rosterView === value}
-                className={cn(
-                  "min-h-10 shrink-0 border-r border-[var(--ad-border)] px-4 text-sm font-medium last:border-r-0",
-                  rosterView === value
-                    ? "bg-[var(--ad-ink)] text-[var(--ad-surface)]"
-                    : "text-[var(--ad-text-muted)] hover:bg-black/[0.03] hover:text-[var(--ad-ink)]",
-                )}
-                key={value}
-                onClick={() => changeRosterView(value)}
-                type="button"
-              >
-                {t(label)}
-                {viewCounts ? <span className="ml-1.5 text-xs opacity-70">{viewCounts[value]}</span> : null}
-              </button>
-            ))}
-          </div>
-          <div className="w-full xl:max-w-[46rem]">{filterForm}</div>
-        </div>
-        <div aria-label={t("Work queues")} className="mt-3 flex flex-wrap items-center gap-2" role="group">
-          <span className="text-xs font-semibold text-[var(--ad-text-muted)]">{t("Work queues")}</span>
-          {WORK_QUEUE_VIEWS.filter(([value]) => {
-            const primary = value === "attention" || value === "ready_to_publish" || value === "pending_changes" || value === "recent_generation_failed";
-            const count = viewCounts?.[value];
-            return primary || queueView === value || (count !== undefined && count > 0);
-          }).map(([value, label]) => {
-            const count = viewCounts?.[value];
-            return (
-              <button
-                aria-pressed={queueView === value}
-                className={cn(
-                  "min-h-9 rounded-full border px-3 text-xs font-medium",
-                  queueView === value
-                    ? "border-[var(--ad-ink)] bg-[var(--ad-ink)] text-[var(--ad-surface)]"
-                    : count
-                      ? "border-[var(--ad-border)] text-[var(--ad-ink)] hover:bg-black/[0.03]"
-                      : "border-[var(--ad-border)] text-[var(--ad-text-muted)] hover:bg-black/[0.03]",
-                )}
-                key={value}
-                onClick={() => toggleQueue(value)}
-                type="button"
-              >
-                {t(label)}
-                {count === undefined ? null : <span className="ml-1.5 font-semibold">{count}</span>}
-              </button>
-            );
-          })}
-          {canBulk && items.length > 0 ? (
-            <label className="ml-auto inline-flex items-center gap-2 text-xs text-[var(--ad-text-muted)]">
-              <input checked={pageAllSelected} className="h-4 w-4" onChange={togglePage} type="checkbox" />
-              {t("Select this page")}
-            </label>
-          ) : null}
-          <div
-            aria-label={t("Layout view")}
-            className={cn("inline-flex rounded-md border border-[var(--ad-border)] bg-[var(--ad-surface)]", !(canBulk && items.length > 0) && "ml-auto")}
-            role="group"
-          >
+      {filterForm}
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div
+          aria-label={t("Character operations filters")}
+          className="flex min-w-0 flex-wrap gap-1"
+          role="group"
+        >
+          {ROSTER_VIEWS.map(([value, label]) => (
             <button
-              aria-label={t("Card view")}
-              aria-pressed={layout === "cards"}
+              aria-pressed={rosterView === value}
               className={cn(
-                "grid min-h-9 min-w-9 place-items-center border-r border-[var(--ad-border)]",
-                layout === "cards" ? "bg-[var(--ad-ink)] text-[var(--ad-surface)]" : "text-[var(--ad-text-muted)] hover:text-[var(--ad-ink)]",
+                "min-h-9 rounded-md px-3 text-sm font-medium tabular-nums",
+                rosterView === value
+                  ? "bg-[var(--ad-ink)] text-[var(--ad-surface)]"
+                  : "text-[var(--ad-text-muted)] hover:bg-black/[0.03] hover:text-[var(--ad-ink)]",
               )}
-              onClick={() => setLayout("cards")}
+              key={value}
+              onClick={() => changeRosterView(value)}
               type="button"
             >
-              <LayoutGrid aria-hidden="true" className="h-4 w-4" />
+              {t(label)}
+              {viewCounts ? <span className="ml-1.5 text-xs">{viewCounts[value]}</span> : null}
             </button>
+          ))}
+        </div>
+        {canBulk && items.length > 0 ? (
+          <label className="ml-auto inline-flex items-center gap-2 text-xs text-[var(--ad-text-muted)]">
+            <input checked={pageAllSelected} className="h-4 w-4" onChange={togglePage} type="checkbox" />
+            {t("Select this page")}
+          </label>
+        ) : null}
+      </div>
+      <div aria-label={t("Work queues")} className="mt-2 flex flex-wrap items-center gap-1.5 border-b border-[var(--ad-border)] pb-3" role="group">
+        <span className="text-xs font-semibold text-[var(--ad-text-muted)]">{t("Work queues")}</span>
+        {WORK_QUEUE_VIEWS.filter(([value]) => {
+          const primary = value === "attention" || value === "ready_to_publish" || value === "pending_changes" || value === "recent_generation_failed";
+          const count = viewCounts?.[value];
+          return primary || queueView === value || (count !== undefined && count > 0);
+        }).map(([value, label]) => {
+          const count = viewCounts?.[value];
+          return (
             <button
-              aria-label={t("Table view")}
-              aria-pressed={layout === "table"}
+              aria-pressed={queueView === value}
               className={cn(
-                "grid min-h-9 min-w-9 place-items-center",
-                layout === "table" ? "bg-[var(--ad-ink)] text-[var(--ad-surface)]" : "text-[var(--ad-text-muted)] hover:text-[var(--ad-ink)]",
+                "min-h-8 rounded-md border px-2.5 text-xs font-medium tabular-nums",
+                queueView === value
+                  ? "border-[var(--ad-ink)] bg-[var(--ad-ink)] text-[var(--ad-surface)]"
+                  : count
+                    ? "border-[var(--ad-border)] text-[var(--ad-ink)] hover:bg-black/[0.03]"
+                    : "border-[var(--ad-border)] text-[var(--ad-text-muted)] hover:bg-black/[0.03]",
               )}
-              onClick={() => setLayout("table")}
+              key={value}
+              onClick={() => toggleQueue(value)}
               type="button"
             >
-              <List aria-hidden="true" className="h-4 w-4" />
+              {t(label)}
+              {count === undefined ? null : <span className="ml-1.5 font-semibold">{count}</span>}
             </button>
-          </div>
-        </div>
+          );
+        })}
+        {hasFilters && items.length > 0 ? (
+          <button
+            className="ml-auto min-h-8 px-2 text-xs font-semibold underline underline-offset-4"
+            onClick={() => applyQuery({ search: "" }, "push")}
+            type="button"
+          >
+            {t("Clear filters")}
+          </button>
+        ) : null}
+      </div>
       {canBulk && permissions ? (
         <CharacterBulkBar
           actorId={actorId}
@@ -660,9 +683,9 @@ function CharacterRoster({
           {entry.name} · {t(entry.message)}
         </p>
       ))}
-      <div className="mt-6">
+      <div className="mt-4">
         {loading && items.length === 0 ? (
-          <div role="status" aria-label={t("Loading characters")} className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div role="status" aria-label={t("Loading characters")} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {Array.from({ length: 8 }, (_, index) => (
               <div aria-hidden="true" className="overflow-hidden rounded-lg border border-[var(--ad-border)] bg-[var(--ad-surface)]" key={index}>
                 <div className="aspect-[6/5] animate-pulse bg-[var(--ad-surface-subtle)]" />
@@ -768,7 +791,7 @@ function CharacterRoster({
                 </table>
               </div>
             ) : (
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {items.map((item, index) => (
                   <CharacterPortfolioCard
                     canOpenAssets={canOpenAssets}

@@ -28,6 +28,7 @@ export type CharacterChatLibrarySource = {
   thumbnailUrl: string | null;
 };
 type Selection = {
+  openedFrom?: string;
   source: CharacterChatLibrarySource;
   entry: CharacterMediaLibraryEntry | null;
   visualIdentity: VisualIdentity;
@@ -53,10 +54,14 @@ export function CharacterChatLibrary({ characterId, mediaType, canWrite, canPubl
   const [library, setLibrary] = useState<CharacterMediaLibraryListResponse | null>(null);
   const [status, setStatus] = useState("all");
   const [loading, setLoading] = useState(true);
-  const [loadingSource, setLoadingSource] = useState(false);
+  const openedFrom = source?.id;
+  const [pending, setPending] = useState<{ openedFrom?: string } | null>(null);
+  const loadingSource = pending !== null && pending.openedFrom === openedFrom;
   const [error, setError] = useState<{ cause: unknown; message: string } | null>(null);
   const [message, setMessage] = useState<LibraryMessage | null>(null);
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const [opened, setSelection] = useState<Selection | null>(null);
+  // 从图库切到另一个条目会同时清除地址中的来源。只隐藏旧来源的编辑器，保留刚选中的条目。
+  const selection = opened?.openedFrom === openedFrom ? opened : null;
   const [batchReviewOpen, setBatchReviewOpen] = useState(false);
   const listGate = useRef(createLatestRequestGate());
   const selectionGate = useRef(createLatestRequestGate());
@@ -95,7 +100,7 @@ export function CharacterChatLibrary({ characterId, mediaType, canWrite, canPubl
   const loadSource = useCallback(async (selectedSource: CharacterChatLibrarySource, preferredIdentity?: VisualIdentity) => {
     const gate = selectionGate.current;
     const request = gate.begin();
-    setLoadingSource(true);
+    setPending({ openedFrom });
     setSelection(null);
     setError(null);
     sectionRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
@@ -118,13 +123,13 @@ export function CharacterChatLibrary({ characterId, mediaType, canWrite, canPubl
           // Only opening a source may default to a historical entry while a current identity exists.
           if (!entry && preferredIdentity === undefined) entry = result.items[0];
         }
-        setSelection({ source: selectedSource, entry: entry ?? null, sourceEntries: result.items,
+        setSelection({ openedFrom, source: selectedSource, entry: entry ?? null, sourceEntries: result.items,
           visualIdentity: entry ? entryVisualIdentity(entry) : preferredIsCurrent ? preferred : current });
       }
     } catch (cause) {
       if (request.isCurrent()) setError({ cause, message: t("Chat media could not be loaded") });
-    } finally { if (request.isCurrent()) setLoadingSource(false); }
-  }, [characterId, mediaType, t]);
+    } finally { if (request.isCurrent()) setPending(null); }
+  }, [characterId, mediaType, openedFrom, t]);
 
   useEffect(() => {
     if (!source) return;
@@ -135,7 +140,7 @@ export function CharacterChatLibrary({ characterId, mediaType, canWrite, canPubl
 
   function openEntry(entry: CharacterMediaLibraryEntry) {
     selectionGate.current.invalidate();
-    setLoadingSource(false);
+    setPending(null);
     onCloseSource();
     const source = { id: entry.sourceAssetId, url: entry.url, thumbnailUrl: entry.thumbnailUrl };
     setSelection({ entry, source, visualIdentity: entryVisualIdentity(entry) });
@@ -235,7 +240,9 @@ export function CharacterChatLibrary({ characterId, mediaType, canWrite, canPubl
         />
       ) : null}
       {loading && !library ? <Loader2 aria-label={t("Loading")} className="h-5 w-5 animate-spin" /> : null}
-      {library?.items.length === 0 && !loading && !error ? <p className="text-sm text-[var(--ad-text-muted)]">{t("No chat media in this view. Choose an image or video below to describe it.")}</p> : null}
+      {library?.items.length === 0 && !selection && !loadingSource && !loading && !error ? (
+        <p className="text-sm text-[var(--ad-text-muted)]">{t("No chat media in this view. Select “Set up chat content” in the image or video library.")}</p>
+      ) : null}
       {library?.items.length ? (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
           {library.items.map(entry => <button key={entry.id} type="button" className="overflow-hidden rounded-lg border border-[var(--ad-border)] text-left hover:border-[var(--ad-text-muted)]" onClick={() => openEntry(entry)}>

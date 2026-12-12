@@ -1,9 +1,8 @@
 "use client";
 
 // SPEC: Character Asset Studio 的候选主舞台（批次 / 对比 / 现有图库 / 空态）—— 只吃 props。
-// INTENT: 从 CharacterAssetStudio.tsx 原样移出，纯机械搬运，没有任何行为改动。
 import type { CharacterWorkspaceDetail, CreativeRunDetail } from "@idream/shared/admin";
-import { ShieldAlert, Sparkles } from "lucide-react";
+import { Video, Sparkles } from "lucide-react";
 import { StatusBadge, WorkspaceButton } from "@/features/operations/WorkspaceUi";
 import { useAdminI18n } from "@/components/admin/i18n";
 import { cn } from "@/lib/utils";
@@ -32,7 +31,7 @@ export function CharacterAssetCandidatePanel({
   onCompare,
   onContinueVisual,
   onSelectExistingImage,
-  productionBlocked,
+  onCreateVideo,
   qualifiedRoute,
   selectedExistingImage,
   selectedItem,
@@ -54,7 +53,7 @@ export function CharacterAssetCandidatePanel({
   onCompare: (itemId: string) => void;
   onContinueVisual: () => void;
   onSelectExistingImage: (imageId: string) => void;
-  productionBlocked: boolean;
+  onCreateVideo?: () => void;
   qualifiedRoute: CharacterWorkspaceDetail["visual"]["routeQualifications"][number] | null;
   selectedExistingImage: CharacterAssetExistingImage | null;
   selectedItem: CandidateItem | null;
@@ -71,20 +70,21 @@ export function CharacterAssetCandidatePanel({
       <div className="flex flex-wrap items-end justify-between gap-3 pb-3">
         <div>
           <h3 className="font-semibold" id="candidate-title">
-            {productionBlocked
-              ? t("Candidate history is paused")
-              : activeRunDetail?.items.length
-                ? t("{count} recent images", {
-                    count: activeRunDetail.items.length,
-                  })
-                : existingImages.length
-                  ? t("{count} images", { count: existingImages.length })
-                  : t("Ready for a first run")}
+            {activeRunDetail?.items.length
+              ? t("{count} recent images", { count: activeRunDetail.items.length })
+              : existingImages.length
+                ? t("{count} images", { count: existingImages.length })
+                : t("Ready for a first run")}
           </h3>
           <p className="mt-1 text-xs text-[var(--ad-text-muted)]">
             {t(activeConfig.label)}
           </p>
         </div>
+        {onCreateVideo ? (
+          <WorkspaceButton className="min-h-9" onClick={onCreateVideo}>
+            <Video className="h-4 w-4" />{t("Use for video")}
+          </WorkspaceButton>
+        ) : null}
         {activeRunDetail ? (
           <div className="flex flex-wrap gap-2">
             {activeRunDetail.items.some((item) => !item.asset && unconfirmedOperations.some((operation) => operation.requestId === item.lineage?.requestId))
@@ -96,11 +96,11 @@ export function CharacterAssetCandidatePanel({
 
       {!bootstrapMode &&
       qualifiedRoute &&
-      selectedItem &&
+      selectedItem?.asset &&
       !variationRouteReady ? (
-        <div className="mt-3 flex flex-col gap-2 rounded-lg bg-[var(--ad-blue-bg)] p-3 text-xs leading-5 text-[var(--ad-blue-text)] sm:flex-row sm:items-center sm:justify-between">
+        <details className="mb-2 rounded-lg bg-[var(--ad-blue-bg)] px-3 py-2 text-xs leading-5 text-[var(--ad-blue-text)]">
+          <summary className="cursor-pointer font-semibold">{t("More like this unavailable")}</summary>
           <div>
-            <p className="font-semibold">{t("More like this unavailable")}</p>
             <p className="mt-1">
               {t(
                 characterSourceVariationBlockerMessage(variationRouteBlocker),
@@ -113,25 +113,11 @@ export function CharacterAssetCandidatePanel({
           <WorkspaceButton onClick={onContinueVisual}>
             {t("Review generation route")}
           </WorkspaceButton>
-        </div>
+        </details>
       ) : null}
 
       <div className="mt-1">
-        {productionBlocked ? (
-          <div className="grid min-h-64 place-items-center rounded-lg border border-dashed border-[var(--ad-border)] bg-black/[0.02] px-6 py-8 text-center text-[var(--ad-text-muted)]">
-            <div>
-              <ShieldAlert className="mx-auto h-6 w-6" />
-              <p className="mt-3 text-sm font-semibold">
-                {t("Image production is waiting for visual setup")}
-              </p>
-              <p className="mt-1 max-w-md text-xs leading-5">
-                {t(
-                  "Complete the readiness steps above; candidate generation will appear here when the character is ready.",
-                )}
-              </p>
-            </div>
-          </div>
-        ) : selectedItem?.asset && comparisonItem?.asset ? (
+        {selectedItem?.asset && comparisonItem?.asset ? (
           <CandidateComparisonStage
             activeItem={selectedItem}
             activePurpose={activePurpose}
@@ -163,10 +149,7 @@ export function CharacterAssetCandidatePanel({
           />
         ) : selectedExistingImage ? (
           <div aria-label={t("Character image library")}>
-            <div
-              className="overflow-hidden rounded-lg bg-black/[0.04]"
-              style={{ height: "min(500px, 60vh)" }}
-            >
+            <div className="h-[min(460px,55vh)] overflow-hidden rounded-lg bg-black/[0.04]">
               <AssetImage
                 alt={t("{name} image {number}", {
                   name: subjectName,
