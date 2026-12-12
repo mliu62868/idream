@@ -3,9 +3,12 @@
 import {
   MAIN_TO_CHAT_REPLAY_CONFIRMATION,
   MAIN_TO_CHAT_TARGET_MISSING_CONFIRMATION,
+  type AdminCommandStatus,
+  type ChatOpsDiagnostics,
   type ChatOpsSession,
   type MainToChatOutboxEvent,
-  type MainToChatOutboxEventListResponse,
+  type MainToChatOutboxReplayResult,
+  type MainToChatOutboxTargetMissingDispositionResult,
 } from "@idream/shared/admin";
 import { useAdminI18n } from "@/components/admin/i18n";
 import { Loader2, RefreshCcw, RotateCcw, Search } from "lucide-react";
@@ -25,9 +28,11 @@ import { useAdminFormat } from "@/components/admin/ui/format";
 import { PageHeader } from "@/components/admin/ui/PageHeader";
 import { Pagination } from "@/components/admin/ui/Pagination";
 import { useToast } from "@/components/admin/ui/Toast";
-import { ADMIN_WORKSPACE_REFRESH_EVENT } from "@/features/workspace-refresh";
-import { createLatestRequestGate } from "@/lib/latest-request";
-import { adminV2Operation } from "@/lib/admin-v2-operation";
+import { useWorkspaceRefresh } from "@/features/workspace-refresh";
+import { type AuthorityResource, useAuthorityResource } from "@/lib/authority-resource";
+import { AdminV2RequestError } from "@/lib/admin-v2-api";
+import { createLatestRequestGate, type LatestRequestToken } from "@/lib/latest-request";
+import { adminV2Operation, type AdminV2OperationOptions } from "@/lib/admin-v2-operation";
 import { canonicalListEmptyTitle } from "@/features/compatibility-lists/empty-state";
 import {
   chatOpsPath,
@@ -42,31 +47,15 @@ import { ChatEngagementPanel } from "./ChatEngagementPanel";
 
 type Row = Record<string, unknown>;
 type PageInfo = { endCursor: string | null; hasNextPage: boolean };
-type Diagnostics = {
-  reason?:
-    | "missing_url"
-    | "unreachable"
-    | "unauthorized"
-    | "upstream_error"
-    | "bad_json";
-  status?: number;
-  serviceUrlConfigured: boolean;
-};
 type ChatResponse = {
   configured: boolean;
-  diagnostics?: Diagnostics;
+  diagnostics?: ChatOpsDiagnostics;
+  checkedAt?: string | null;
   overview?: Row | null;
   items?: Row[];
   pageInfo?: PageInfo;
 };
-type AuthorityState = {
-  queryKey: string | null;
-  data: ChatResponse | null;
-  loading: boolean;
-  /** 原始异常，不是它的 message —— 错误文案由 ui/request-error-copy.ts 按错误码映射。 */
-  error: unknown;
-  refreshedAt: string | null;
-};
+type AuthorityState = AuthorityResource<ChatResponse>;
 
 export function mainToChatReplayPayload(
   events: readonly MainToChatOutboxEvent[],
@@ -183,22 +172,18 @@ const authorities: ChatOpsAuthority[] = [
 ];
 const emptyPageInfo: PageInfo = { endCursor: null, hasNextPage: false };
 const FAILED_DELIVERY_PAGE_SIZE = 50;
-type PagedAuthority = "sessions" | "usage" | "events";
+const cursorKeys = { sessions: "sessionCursor", usage: "usageCursor", events: "eventCursor" } as const;
+type PagedAuthority = keyof typeof cursorKeys;
 const emptyPageTrails = (): Record<PagedAuthority, string[]> => ({ sessions: [], usage: [], events: [] });
 
-function initialStates(): Record<ChatOpsAuthority, AuthorityState> {
-  return Object.fromEntries(
-    authorities.map((authority) => [
-      authority,
-      {
-        queryKey: null,
-        data: null,
-        loading: true,
-        error: null,
-        refreshedAt: null,
-      },
-    ]),
-  ) as Record<ChatOpsAuthority, AuthorityState>;
+// A list cursor changes only that list. A provider probe must never be
+// restarted or superseded by navigating a different authority.
+function useChatOpsResource(query: ChatOpsQuery | null, authority: ChatOpsAuthority) {
+  const key = query ? chatOpsPath(query, authority) : "";
+  const load = useCallback(() => apiGet<ChatResponse>(key), [key]);
+  const state = useAuthorityResource({ key, enabled: query !== null, load });
+  useWorkspaceRefresh(state.refresh, query !== null);
+  return state;
 }
 
 export function ChatOpsWorkspace({
@@ -215,110 +200,63 @@ export function ChatOpsWorkspace({
   canDiscardMissingMainOutbox?: boolean;
 }) {
   const { t } = useAdminI18n();
-  const [query, setQuery] = useState<ChatOpsQuery>(defaultChatOpsQuery);
+  const [applied, setQuery] = useState<ChatOpsQuery | null>(null);
+  const query = applied ?? defaultChatOpsQuery;
   const [draft, setDraft] = useState<ChatOpsQuery>(defaultChatOpsQuery);
   // SPEC: 三块列表各有自己的游标轨迹 —— 共用一个 URL，但各自独立翻页。
   const [trails, setTrails] = useState<Record<PagedAuthority, string[]>>(emptyPageTrails);
-  const [loadedStates, setStates] =
-    useState<Record<ChatOpsAuthority, AuthorityState>>(initialStates);
-  // Keep same-query last-good snapshots, but never give a new scope old action targets.
-  const states = { ...loadedStates };
-  for (const authority of authorities) {
-    if (states[authority].queryKey !== chatOpsPath(query, authority)) {
-      states[authority] = { queryKey: null, data: null, loading: true, error: null, refreshedAt: null };
-    }
-  }
-  const gates = useRef(
-    Object.fromEntries(
-      authorities.map((authority) => [authority, createLatestRequestGate()]),
-    ) as Record<ChatOpsAuthority, ReturnType<typeof createLatestRequestGate>>,
-  );
-
-  const loadAuthority = useCallback(
-    async (next: ChatOpsQuery, authority: ChatOpsAuthority) => {
-      const request = gates.current[authority].begin();
-      const queryKey = chatOpsPath(next, authority);
-      setStates((current) => ({
-        ...current,
-        [authority]: {
-          ...current[authority], queryKey, loading: true, error: null,
-          ...(current[authority].queryKey === queryKey ? {} : { data: null, refreshedAt: null }),
-        },
-      }));
-      try {
-        const response = await apiGet<ChatResponse>(
-          queryKey,
-        );
-        if (!request.isCurrent()) return;
-        setStates((current) => ({
-          ...current,
-          [authority]: {
-            queryKey,
-            data: response,
-            loading: false,
-            error: null,
-            refreshedAt: new Date().toISOString(),
-          },
-        }));
-      } catch (cause) {
-        if (!request.isCurrent()) return;
-        setStates((current) => ({
-          ...current,
-          [authority]: { ...current[authority], loading: false, error: cause },
-        }));
-      }
-    },
-    [],
-  );
-
-  const load = useCallback(
-    (next: ChatOpsQuery) => {
-      if (!canRead) return;
-      for (const authority of authorities) void loadAuthority(next, authority);
-    },
-    [canRead, loadAuthority],
-  );
+  // Wait for URL restoration so a scoped link never reads unfiltered rows.
+  const scope = canRead ? applied : null;
+  const states = {
+    overview: useChatOpsResource(scope, "overview"),
+    providers: useChatOpsResource(scope, "providers"),
+    sessions: useChatOpsResource(scope, "sessions"),
+    usage: useChatOpsResource(scope, "usage"),
+    events: useChatOpsResource(scope, "events"),
+  };
 
   useEffect(() => {
-    const requestGates = gates.current;
     const restore = () => {
       const next = currentQuery();
       setQuery(next);
       setDraft(next);
-      load(next);
+      setTrails(emptyPageTrails());
     };
-    // 后退 / 前进到的那一页走过什么路，历史条目里没记——清空轨迹，页码如实说未知。
-    const restoreFromHistory = () => { setTrails(emptyPageTrails); restore(); };
     restore();
-    window.addEventListener("popstate", restoreFromHistory);
-    window.addEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, restore);
-    return () => {
-      for (const authority of authorities) requestGates[authority].invalidate();
-      window.removeEventListener("popstate", restoreFromHistory);
-      window.removeEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, restore);
-    };
-  }, [load]);
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, []);
 
-  function navigate(next: ChatOpsQuery, mode: "push" | "replace" = "push") {
-    const url = chatOpsWorkspaceUrl(
-      window.location.pathname,
-      window.location.search,
-      next,
-    );
-    window.history[mode === "push" ? "pushState" : "replaceState"](
-      null,
-      "",
-      url,
-    );
+  function navigate(next: ChatOpsQuery, nextTrails: typeof trails) {
+    const url = chatOpsWorkspaceUrl(window.location.pathname, window.location.search, next);
+    window.history.pushState(null, "", url);
     setQuery(next);
-    setDraft(next);
-    load(next);
+    setTrails(nextTrails);
+  }
+
+  function pageList(authority: PagedAuthority) {
+    return (next: ChatOpsQuery, trail: string[]) => navigate(next, { ...trails, [authority]: trail });
   }
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setTrails(emptyPageTrails());
-    navigate({ ...draft, sessionCursor: "", usageCursor: "", eventCursor: "" });
+    const next = { ...draft };
+    const nextTrails = { ...trails };
+    // 草稿可能早于翻页。用同一个游标比较实际请求，避免无关筛选卸载待核对的迁移命令。
+    for (const authority of Object.keys(cursorKeys) as PagedAuthority[]) {
+      const key = cursorKeys[authority];
+      next[key] = query[key];
+      if (chatOpsPath(query, authority) !== chatOpsPath(next, authority)) {
+        next[key] = "";
+        nextTrails[authority] = [];
+      }
+    }
+    navigate(next, nextTrails);
+  }
+
+  function reset() {
+    setDraft(defaultChatOpsQuery);
+    navigate(defaultChatOpsQuery, emptyPageTrails());
   }
 
   // SPEC: Connected requires a current successful answer from every authority.
@@ -326,7 +264,9 @@ export function ChatOpsWorkspace({
   const pending = authorities.some((authority) => states[authority].loading ||
     (states[authority].data === null && !states[authority].error));
   const degraded = authorities.filter((authority) => states[authority].error ||
-    states[authority].data?.configured === false);
+    (states[authority].data && !states[authority].data.configured));
+  // Main 可以读到 Chat 诊断，并不意味着 Agent 已能接纳新请求。审核行独立于模型就绪状态。
+  const model = states.providers.data?.items?.find((row) => row.provider === "chat_model");
   const overview = states.overview.data?.overview ?? null;
   // SPEC: Sessions / Usage lists are customer-scoped; when they come back empty on an
   //       unfiltered view, say how many internal/test rows the scope left out (the overview
@@ -363,6 +303,10 @@ export function ChatOpsWorkspace({
           <strong>{t("No access · chat.ops.read is not granted")}</strong>
         ) : degraded.length === 0 && pending ? (
           <strong>{t("Chat Service state not established yet")}</strong>
+        ) : degraded.length === 0 && model?.ok !== true ? (
+          <strong className="text-[var(--ad-yellow-text)]">
+            {model?.ok === false ? t("Chat model is not ready") : t("Chat model status is unavailable")}
+          </strong>
         ) : degraded.length === 0 ? (
           <strong>{t("Chat Service connected")}</strong>
         ) : (
@@ -451,7 +395,7 @@ export function ChatOpsWorkspace({
           </button>
           <button
             className="inline-flex min-h-11 items-center gap-2 rounded-md border px-4 text-sm"
-            onClick={() => navigate(defaultChatOpsQuery)}
+            onClick={reset}
             type="button"
           >
             <RotateCcw className="h-4 w-4" />
@@ -461,18 +405,14 @@ export function ChatOpsWorkspace({
         </div>
       </form>
       <MainToChatFailedOutboxPanel
+        key={`${canReadMainOutbox}:${canReplayMainOutbox}:${canDiscardMissingMainOutbox}`}
         canRead={canReadMainOutbox}
         canReplay={canReplayMainOutbox}
         canDiscardMissing={canDiscardMissingMainOutbox}
       />
       {canRead ? (
         <>
-          <AuthorityError
-            authority="overview"
-            query={query}
-            retry={loadAuthority}
-            state={states.overview}
-          />
+          <AuthorityError state={states.overview} />
           <DiagnosticsNotice data={states.overview.data} />
           {states.overview.data ? (
             <ChatOpsOverviewCards overview={overview} />
@@ -480,13 +420,19 @@ export function ChatOpsWorkspace({
             <Loading authority={AUTHORITY_LABELS.overview} state={states.overview} />
           )}
 
-          <AuthorityError
-            authority="providers"
-            query={query}
-            retry={loadAuthority}
-            state={states.providers}
-          />
+          <AuthorityError state={states.providers} />
           <DiagnosticsNotice data={states.providers.data} />
+          {states.providers.data && !states.providers.error && (!states.providers.data.configured || model?.ok !== true) ? (
+            <button
+              className="inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-semibold disabled:opacity-50"
+              disabled={states.providers.loading}
+              onClick={() => void states.providers.refresh()}
+              type="button"
+            >
+              <RefreshCcw className="h-4 w-4" />
+              {t("Check Chat model again")}
+            </button>
+          ) : null}
           <AuthorityTable
             authority="providers"
             empty="No chat providers are configured"
@@ -494,12 +440,7 @@ export function ChatOpsWorkspace({
             state={states.providers}
           />
 
-          <AuthorityError
-            authority="usage"
-            query={query}
-            retry={loadAuthority}
-            state={states.usage}
-          />
+          <AuthorityError state={states.usage} />
           <DiagnosticsNotice data={states.usage.data} />
           <AuthorityTable
             authority="usage"
@@ -517,25 +458,20 @@ export function ChatOpsWorkspace({
           <Pager
             authority="usage"
             loading={states.usage.loading}
-            navigate={(next, trail) => { navigate(next); setTrails((current) => ({ ...current, usage: trail })); }}
+            navigate={pageList("usage")}
             pageInfo={states.usage.data?.pageInfo ?? emptyPageInfo}
             query={query}
             rowCount={states.usage.data?.items?.length ?? 0}
             trail={trails.usage}
           />
 
-          <AuthorityError
-            authority="sessions"
-            query={query}
-            retry={loadAuthority}
-            state={states.sessions}
-          />
+          <AuthorityError state={states.sessions} />
           <DiagnosticsNotice data={states.sessions.data} />
           <SessionPinMigration
-            key={chatOpsPath(query, "sessions")}
+            key={`${chatOpsPath(query, "sessions")}:${canMigrateSessionRelease}`}
             canMigrate={canMigrateSessionRelease}
-            onDone={() => void loadAuthority(query, "sessions")}
-            rows={states.sessions.data?.items ?? []}
+            onDone={states.sessions.refresh}
+            state={states.sessions}
           />
           <AuthorityTable
             authority="sessions"
@@ -549,7 +485,7 @@ export function ChatOpsWorkspace({
           <Pager
             authority="sessions"
             loading={states.sessions.loading}
-            navigate={(next, trail) => { navigate(next); setTrails((current) => ({ ...current, sessions: trail })); }}
+            navigate={pageList("sessions")}
             pageInfo={states.sessions.data?.pageInfo ?? emptyPageInfo}
             query={query}
             rowCount={states.sessions.data?.items?.length ?? 0}
@@ -558,12 +494,7 @@ export function ChatOpsWorkspace({
 
           <ChatEngagementPanel key={`${query.userId}:${query.characterId}`} userId={query.userId} characterId={query.characterId} />
 
-          <AuthorityError
-            authority="events"
-            query={query}
-            retry={loadAuthority}
-            state={states.events}
-          />
+          <AuthorityError state={states.events} />
           <DiagnosticsNotice data={states.events.data} />
           <AuthorityTable
             authority="events"
@@ -578,7 +509,7 @@ export function ChatOpsWorkspace({
           <Pager
             authority="events"
             loading={states.events.loading}
-            navigate={(next, trail) => { navigate(next); setTrails((current) => ({ ...current, events: trail })); }}
+            navigate={pageList("events")}
             pageInfo={states.events.data?.pageInfo ?? emptyPageInfo}
             query={query}
             rowCount={states.events.data?.items?.length ?? 0}
@@ -599,64 +530,40 @@ function MainToChatFailedOutboxPanel({
   canReplay: boolean;
   canDiscardMissing: boolean;
 }) {
-  const { t } = useAdminI18n();
+  const { t, value } = useAdminI18n();
   const format = useAdminFormat();
   const { toast } = useToast();
-  const [data, setData] =
-    useState<MainToChatOutboxEventListResponse | null>(null);
-  const [loading, setLoading] = useState(canRead);
-  const [error, setError] = useState<unknown>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmation, setConfirmation] = useState<ConfirmSpec | null>(null);
-  const gate = useRef(createLatestRequestGate());
-  // SPEC: 「上一页」走自己走过的游标回头；回到第一页的读取（含刷新）同时清空轨迹。
-  const [cursor, setCursor] = useState("");
+  const [receipt, setReceipt] = useState<MainToChatOutboxReplayResult | MainToChatOutboxTargetMissingDispositionResult | null>(null);
   const [cursorTrail, setCursorTrail] = useState<string[]>([]);
+  const cursor = cursorTrail.at(-1);
+  const load = useCallback(() => {
+    const params = new URLSearchParams({ status: "failed", limit: String(FAILED_DELIVERY_PAGE_SIZE) });
+    if (cursor) params.set("cursor", cursor);
+    return adminV2Operation("GET /api/v2/admin/chat/main-outbox-events", { query: params });
+  }, [cursor]);
+  const { data, loading, error, cause, refresh } = useAuthorityResource({
+    key: cursor ?? "",
+    enabled: canRead,
+    load,
+  });
 
-  const load = useCallback(
-    async (cursor = "") => {
-      if (!canRead) return;
-      const request = gate.current.begin();
-      setLoading(true);
-      setError(null);
-      setCursor(cursor);
-      if (!cursor) setCursorTrail([]);
-      const params = new URLSearchParams({ status: "failed", limit: String(FAILED_DELIVERY_PAGE_SIZE) });
-      if (cursor) params.set("cursor", cursor);
-      try {
-        const response = await adminV2Operation(
-          "GET /api/v2/admin/chat/main-outbox-events",
-          { query: params },
-        );
-        if (!request.isCurrent()) return;
-        setData(response);
-        setSelected(new Set());
-      } catch (cause) {
-        if (!request.isCurrent()) return;
-        setError(cause);
-      } finally {
-        if (request.isCurrent()) setLoading(false);
-      }
-    },
-    [canRead],
-  );
-
-  useEffect(() => {
-    const requestGate = gate.current;
-    const initialLoad = window.setTimeout(() => void load(), 0);
-    const refresh = () => void load();
-    window.addEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, refresh);
-    return () => {
-      window.clearTimeout(initialLoad);
-      requestGate.invalidate();
-      window.removeEventListener(ADMIN_WORKSPACE_REFRESH_EVENT, refresh);
-    };
-  }, [load]);
+  // 选择与确认只属于一次读取。翻页切换资源，刷新回首页，失败重试留在原页。
+  function showPage(trail: string[] = []) {
+    setSelected(new Set());
+    setConfirmation(null);
+    setCursorTrail(trail);
+    if (cursor === trail.at(-1)) return refresh();
+  }
+  useWorkspaceRefresh(showPage, canRead);
 
   const rows = data?.items ?? [];
   const selectableRows: MainToChatOutboxEvent[] = [];
   const selectedRows: MainToChatOutboxEvent[] = [];
+  let unavailable = 0;
   for (const row of rows) {
+    if (row.receiverAuthority.disposition === "unavailable") unavailable++;
     if (!rowActionable(row, canReplay, canDiscardMissing)) continue;
     selectableRows.push(row);
     if (selected.has(row.id)) selectedRows.push(row);
@@ -665,7 +572,20 @@ function MainToChatFailedOutboxPanel({
   const targetMissingRows = selectedRows.filter(targetMissingDiscardAllowed);
   const allSelected =
     selectableRows.length > 0 && selectedRows.length === selectableRows.length;
-  const selectable = canReplay || canDiscardMissing;
+  const selectable = !loading && error === null && data?.freshness === "fresh" && (canReplay || canDiscardMissing);
+
+  function deliverySummary(events: readonly MainToChatOutboxEvent[]) {
+    return (
+      <ul className="max-h-48 space-y-2 overflow-y-auto break-all">
+        {events.map(({ id, eventType, receiverAuthority: receiver }) => (
+          <li key={id}>
+            <code>{id}</code> · {eventType} · {t(receiverAuthorityLabel(receiver.disposition))}
+            {receiver.target ? <code> · {receiver.target.kind}:{receiver.target.id}</code> : null}
+          </li>
+        ))}
+      </ul>
+    );
+  }
 
   function toggle(id: string) {
     setSelected((current) => {
@@ -687,6 +607,7 @@ function MainToChatFailedOutboxPanel({
       title: t("Replay Main → Chat failed events ({count})", {
         count: replayRevision.length,
       }),
+      summary: deliverySummary(replayRevision),
       consequence: {
         effect: t(
           "The worker will retry the unchanged durable envelopes; no event is sent from this browser request. Retrying inside this dialog reuses the same idempotency key and cannot requeue twice.",
@@ -707,6 +628,7 @@ function MainToChatFailedOutboxPanel({
             body: mainToChatReplayPayload(replayRevision, reason),
           },
         );
+        setReceipt(result);
         toast({
           // 不是每条都回到队列时用 error 语气 —— 只有 error toast 不会自己消失，
           // 而「哪几条没进队列」正是运营必须读完的那句。
@@ -715,7 +637,7 @@ function MainToChatFailedOutboxPanel({
             summary: summarizeMainToChatReplay(result.results),
           }),
         });
-        await load();
+        await showPage();
       },
     });
   }
@@ -731,6 +653,7 @@ function MainToChatFailedOutboxPanel({
       title: t("Record expected target missing ({count})", {
         count: missingRows.length,
       }),
+      summary: deliverySummary(missingRows),
       consequence: {
         effect: t(
           "This records that no user-visible Chat effect was applied and is terminal for Main. Main becomes terminal only after Chat stores the original envelope hash as a target-missing receipt. Retrying inside this dialog reuses the same idempotency key and cannot apply twice.",
@@ -751,13 +674,14 @@ function MainToChatFailedOutboxPanel({
             body: mainToChatTargetMissingPayload(missingRows, reason),
           },
         );
+        setReceipt(result);
         toast({
           tone: result.discardedCount === result.results.length ? "success" : "error",
           title: t("Main → Chat target-missing result · {summary}.", {
             summary: summarizeMainToChatReplay(result.results),
           }),
         });
-        await load();
+        await showPage();
       },
     });
   }
@@ -810,6 +734,12 @@ function MainToChatFailedOutboxPanel({
                 ? ` · ${row.receiverAuthority.targetStatus}`
                 : ""}
             </span>
+          ) : null}
+          {row.receiverAuthority.receiptId ? (
+            <code className="mt-1 block break-all text-[11px]">
+              {row.receiverAuthority.receiptId}
+              {row.receiverAuthority.receiptStatus ? ` · ${value(row.receiverAuthority.receiptStatus)}` : ""}
+            </code>
           ) : null}
           {row.envelopeHash !== null && !actionable ? (
             <span className="sr-only" id={disabledReasonId}>
@@ -865,12 +795,48 @@ function MainToChatFailedOutboxPanel({
           ) : null}
         </div>
       </div>
-      {error !== null && error !== undefined && data ? (
+      {receipt ? (
+        <details className="rounded-md border border-[var(--ad-border)] p-3 text-xs">
+          <summary className="cursor-pointer font-semibold">
+            {"requeuedCount" in receipt
+              ? t("Last replay · {count} events", { count: receipt.results.length })
+              : t("Last target-missing decision · {count} events", { count: receipt.results.length })}
+          </summary>
+          {receipt.replayed ? <p className="mt-2">{t("Replay kept the earlier outcome")}</p> : null}
+          <ul className="mt-2 max-h-48 space-y-1 overflow-auto break-all">
+            {receipt.results.map(row => (
+              <li key={row.id}>
+                <code>{row.id}</code> · {value(row.outcome)}
+                {"receiverReceiptId" in row && row.receiverReceiptId ? <code> · {row.receiverReceiptId}</code> : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {error && data ? (
         <AuthorityRequestError requestKind="read"
-          cause={error}
-          message={authorityMessage(error, "Main → Chat failed delivery")}
-          onRetry={() => void load()}
+          cause={cause}
+          message={error}
+          snapshotAt={data.asOf}
+          onRetry={() => void refresh()}
         />
+      ) : null}
+      {canRead && data && !error && (data.freshness !== "fresh" || unavailable > 0) ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-[var(--ad-yellow-bg)] px-3 text-sm text-[var(--ad-yellow-text)]">
+          <p role="status">
+            {data.freshness !== "fresh"
+              ? t("Failed deliveries are read-only until Chat confirms the receiver state.")
+              : t("Read-only events awaiting receiver verification ({count})", { count: unavailable })}
+          </p>
+          <button
+            className="min-h-11 font-semibold underline disabled:opacity-50"
+            disabled={loading}
+            onClick={() => void showPage(cursorTrail)}
+            type="button"
+          >
+            {t("Check receiver again")}
+          </button>
+        </div>
       ) : null}
       {!canRead ? null : (
         <>
@@ -894,6 +860,19 @@ function MainToChatFailedOutboxPanel({
               <span className="text-xs text-[var(--ad-text-muted)]">
                 {t("{count} selected", { count: selectedRows.length })}
               </span>
+              {replayRows.length > 0 && targetMissingRows.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <span>{t("Choose one action before continuing.")}</span>
+                  <button type="button" className="min-h-9 font-semibold underline"
+                    onClick={() => setSelected(new Set(replayRows.map(row => row.id)))}>
+                    {t("Keep replayable events ({count})", { count: replayRows.length })}
+                  </button>
+                  <button type="button" className="min-h-9 font-semibold underline"
+                    onClick={() => setSelected(new Set(targetMissingRows.map(row => row.id)))}>
+                    {t("Keep missing targets ({count})", { count: targetMissingRows.length })}
+                  </button>
+                </div>
+              ) : null}
               {canReplay ? (
                 <button
                   className="ml-auto inline-flex min-h-9 items-center gap-2 rounded-md border border-[var(--ad-border)] px-3 text-sm font-semibold disabled:opacity-40"
@@ -934,22 +913,22 @@ function MainToChatFailedOutboxPanel({
                 title={t("No failed Main → Chat deliveries")}
               />
             }
-            error={data ? null : error === null || error === undefined ? null : authorityMessage(error, "Main → Chat failed delivery")}
-            errorCause={error}
+            error={data ? null : error}
+            errorCause={cause}
             headers={headers}
             loading={loading}
             minimumWidthClassName="min-w-[1080px]"
-            onRetry={() => void load()}
+            onRetry={() => void refresh()}
             rows={tableRows}
             skeletonRows={5}
           />
-          {data ? (
+          {data || cursor ? (
             <Pagination
-              hasNext={Boolean(data.pageInfo.hasNextPage && data.pageInfo.endCursor)}
+              hasNext={Boolean(data?.pageInfo.hasNextPage && data.pageInfo.endCursor)}
               hasPrevious={Boolean(cursor)}
               loading={loading}
-              onNext={() => { if (data.pageInfo.endCursor) { setCursorTrail([...cursorTrail, cursor]); void load(data.pageInfo.endCursor); } }}
-              onPrevious={() => { setCursorTrail(cursorTrail.slice(0, -1)); void load(cursorTrail.at(-1) ?? ""); }}
+              onNext={() => { if (data?.pageInfo.endCursor) void showPage([...cursorTrail, data.pageInfo.endCursor]); }}
+              onPrevious={() => void showPage(cursorTrail.slice(0, -1))}
               page={cursorTrail.length + 1}
               pageSize={FAILED_DELIVERY_PAGE_SIZE}
               rowCount={rows.length}
@@ -1087,35 +1066,123 @@ function sessionReleasePin(row: Row): SessionReleasePin | null {
   return pin as SessionReleasePin;
 }
 
+const MIGRATE_SESSION = "POST /api/v2/admin/chat/sessions/:sessionId/commands/migrate-release";
+type MigrationRequest = AdminV2OperationOptions<typeof MIGRATE_SESSION>;
+type MigrationResult = {
+  sessionId: string;
+  commandId?: string;
+  status: AdminCommandStatus["status"] | "needs_reconciliation" | "unknown";
+  retry?: MigrationRequest;
+  error?: unknown;
+};
+
+async function submitMigration(options: MigrationRequest, request: LatestRequestToken): Promise<MigrationResult | undefined> {
+  const { sessionId } = options.path;
+  try {
+    const accepted = await adminV2Operation(MIGRATE_SESSION, options);
+    if (!request.isCurrent()) return;
+    return readMigrationResult(sessionId, accepted.commandId);
+  } catch (error) {
+    if (error instanceof AdminV2RequestError && error.outcome === "answered") {
+      return { sessionId, status: "failed", error };
+    }
+    // 没拿到 commandId 时保留原始意图，重填原因会让幂等账本换键。
+    return { sessionId, status: "unknown", error, retry: options };
+  }
+}
+
+async function readMigrationResult(sessionId: string, commandId: string): Promise<MigrationResult> {
+  try {
+    const command = await adminV2Operation("GET /api/v2/admin/commands/:commandId", { path: { commandId } });
+    if (command.commandId !== commandId || command.commandType !== "chat.session_release.migrate" ||
+        command.target.type !== "chat_session" || command.target.id !== sessionId) {
+      throw new Error("Command evidence does not match this session migration");
+    }
+    return { sessionId, commandId, status: command.needsReconciliation ? "needs_reconciliation" : command.status, error: command.error };
+  } catch (error) {
+    return { sessionId, commandId, status: "unknown", error };
+  }
+}
+
 // INVARIANT: 默认目标来自 Main 当前 Serving；提交携带真实来源 pin 与目标版本。
 // 202 accepted 只是命令回执，只有命令权威 succeeded 才能计为已迁移。
-function SessionPinMigration({ canMigrate, onDone, rows }: {
+function SessionPinMigration({ canMigrate, onDone, state }: {
   canMigrate: boolean;
   onDone: () => void;
-  rows: Row[];
+  state: AuthorityState;
 }) {
   const { t, value } = useAdminI18n();
   const { toast } = useToast();
-  const [confirmation, setConfirmation] = useState<ConfirmSpec | null>(null);
-  const [results, setResults] = useState<Array<{ sessionId: string; commandId?: string; status: string; error?: unknown }>>([]);
-  const candidates: Row[] = [];
-  const migratable: Row[] = [];
-  for (const row of rows) {
+  const [confirmation, setConfirmation] = useState<(ConfirmSpec & { source: ChatResponse | null }) | null>(null);
+  const [running, setRunning] = useState(false);
+  const [results, setResults] = useState<MigrationResult[]>([]);
+  const visit = useRef(createLatestRequestGate());
+  useEffect(() => {
+    const gate = visit.current;
+    return () => gate.invalidate();
+  }, []);
+  const migratable: Array<{
+    sessionId: string;
+    characterId: string;
+    pin: SessionReleasePin;
+    target: NonNullable<SessionReleasePin["recommendedTarget"]>;
+  }> = [];
+  let candidates = 0;
+  for (const row of state.data?.items ?? []) {
     const pin = sessionReleasePin(row);
     if (!pin || row.status === "deleted") continue;
     const target = pin.recommendedTarget;
     if (target && pin.releaseId === target.characterReleaseId && pin.contentVersionId === target.characterContentVersionId) continue;
-    candidates.push(row);
-    if (target) migratable.push(row);
+    candidates += 1;
+    if (target && typeof row.id === "string" && row.id && typeof row.characterId === "string" && row.characterId) {
+      migratable.push({ sessionId: row.id, characterId: row.characterId, pin, target });
+    }
   }
-  if (candidates.length === 0 && results.length === 0) return null;
-  const blockedCount = candidates.length - migratable.length;
+  if (!candidates && results.length === 0) return null;
+  const blockedCount = candidates - migratable.length;
+  // 批次在第一条未成功的命令处停止。有命令号只读核对，丢失回执才可原样重试。
+  const last = results.at(-1);
+  const pendingId = last && !["succeeded", "failed", "cancelled"].includes(last.status) ? last.commandId : undefined;
+  const retry = last?.retry;
+  const canRetryOriginal = retry && migratable.some(({ sessionId, characterId, pin, target }) =>
+    sessionId === retry.path.sessionId && characterId === retry.body.characterId &&
+    pin.releaseId === retry.body.fromCharacterReleaseId && pin.contentVersionId === retry.body.fromCharacterContentVersionId &&
+    target.characterReleaseId === retry.body.toCharacterReleaseId && target.characterContentVersionId === retry.body.toCharacterContentVersionId &&
+    target.entityVersion === retry.ifMatch);
+  const fresh = canMigrate && !state.loading && state.error === null && state.data?.configured;
+  const ready = fresh && !pendingId && !canRetryOriginal && migratable.length > 0;
+
+  async function resolveLastMigration() {
+    if (running || !last) return;
+    const request = visit.current.begin();
+    const operation = pendingId
+      ? readMigrationResult(last.sessionId, pendingId)
+      : retry && fresh && canRetryOriginal && submitMigration(retry, request);
+    if (!operation) return;
+    setRunning(true);
+    const checked = await operation;
+    if (!checked || !request.isCurrent()) return;
+    setResults([...results.slice(0, -1), checked]);
+    setRunning(false);
+    onDone();
+  }
 
   function requestMigration() {
-    if (!canMigrate || migratable.length === 0) return;
-    const targets = [...migratable];
+    if (!ready || running) return;
+    const targets = migratable;
     setConfirmation({
+      source: state.data,
       title: t("Migrate session pins ({count})", { count: targets.length }),
+      summary: (
+        <ul className="max-h-48 space-y-2 overflow-y-auto break-all">
+          {targets.map(({ sessionId, characterId, pin, target }) => (
+            <li key={sessionId}>
+              <strong>{sessionId}</strong> · {characterId}
+              <div>{pin.releaseId ?? t("unpinned")} → {target.characterReleaseId}</div>
+            </li>
+          ))}
+        </ul>
+      ),
       consequence: {
         effect: t(
           "Each session is re-pinned to the Release its Character is serving today. Sessions are migrated one command at a time, so a failure part-way leaves the rest untouched. Re-running skips what already moved.",
@@ -1126,61 +1193,50 @@ function SessionPinMigration({ canMigrate, onDone, rows }: {
       reasonLabel: t("Migration reason (≥3)"),
       submitLabel: t("Migrate pins"),
       onSubmit: async (reason) => {
-        let migrated = 0;
+        const request = visit.current.begin();
+        setRunning(true);
         const outcomes: typeof results = [];
-        for (const row of targets) {
-          const pin = sessionReleasePin(row);
-          const target = pin?.recommendedTarget;
-          const sessionId = typeof row.id === "string" ? row.id : "";
-          const characterId = typeof row.characterId === "string" ? row.characterId : "";
-          if (!pin || !target || !sessionId || !characterId) continue;
-          let commandId: string | undefined;
-          try {
-            const accepted = await adminV2Operation(
-              "POST /api/v2/admin/chat/sessions/:sessionId/commands/migrate-release",
-              {
-                path: { sessionId },
-                ifMatch: target.entityVersion,
-                body: {
-                  entityVersion: target.entityVersion,
-                  characterId,
-                  fromCharacterContentVersionId: pin?.contentVersionId ?? null,
-                  fromCharacterReleaseId: pin.releaseId,
-                  toCharacterContentVersionId: target.characterContentVersionId,
-                  toCharacterReleaseId: target.characterReleaseId,
-                  compatibilityCheck: {
-                    status: "passed",
-                    // 如实记录这次断言的依据：目标是该角色当前在服务的 Release，
-                    // 不假装跑过一次独立的兼容性 QA。
-                    policyVersion: "operator-session-pin-migration-v1",
-                    evidence: { source: "character_serving.currentReleaseId" },
-                  },
-                  reason: { code: "session_pin_migration", summary: reason.trim() },
-                  confirmation: `${sessionId}:${target.characterReleaseId}:migrate`,
-                },
+        for (const { sessionId, characterId, pin, target } of targets) {
+          if (!request.isCurrent()) return;
+          const outcome = await submitMigration({
+            path: { sessionId },
+            ifMatch: target.entityVersion,
+            body: {
+              entityVersion: target.entityVersion,
+              characterId,
+              fromCharacterContentVersionId: pin.contentVersionId,
+              fromCharacterReleaseId: pin.releaseId,
+              toCharacterContentVersionId: target.characterContentVersionId,
+              toCharacterReleaseId: target.characterReleaseId,
+              compatibilityCheck: {
+                status: "passed",
+                // 依据仅为当前 Serving 的 Release，不是独立兼容性 QA。
+                policyVersion: "operator-session-pin-migration-v1",
+                evidence: { source: "character_serving.currentReleaseId" },
               },
-            );
-            commandId = accepted.commandId;
-            const command = await adminV2Operation("GET /api/v2/admin/commands/:commandId", { path: { commandId } });
-            if (command.status === "succeeded" && !command.needsReconciliation) migrated += 1;
-            outcomes.push({ sessionId, commandId, status: command.needsReconciliation ? "needs_reconciliation" : command.status, error: command.error });
-          } catch (error) {
-            outcomes.push({ sessionId, commandId, status: commandId ? "unknown" : "failed", error });
-          }
+              reason: { code: "session_pin_migration", summary: reason.trim() },
+              confirmation: `${sessionId}:${target.characterReleaseId}:migrate`,
+            },
+          }, request);
+          if (!outcome || !request.isCurrent()) return;
+          outcomes.push(outcome);
           setResults([...outcomes]);
-          if (outcomes.at(-1)?.status !== "succeeded") break;
+          if (outcome.status !== "succeeded") break;
         }
+        const migrated = outcomes.filter(outcome => outcome.status === "succeeded").length;
+        const failed = outcomes.some(outcome => outcome.status === "failed" || outcome.status === "cancelled");
         toast({
-          // 有失败时用 error 语气 —— 只有 error toast 不会自己消失，
-          // 而「哪几条没迁成」正是运营必须读完的那句。
-          tone: migrated === targets.length ? "success" : "error",
+          tone: migrated === targets.length ? "success" : failed ? "error" : "info",
           title: migrated === targets.length
             ? t("Migrated {count} session pins.", { count: migrated })
             : t("Verified {count} migrations. Review the command results before continuing.", {
                 count: migrated,
               }),
         });
-        onDone();
+        if (request.isCurrent()) {
+          setRunning(false);
+          onDone();
+        }
       },
     });
   }
@@ -1192,7 +1248,7 @@ function SessionPinMigration({ canMigrate, onDone, rows }: {
     >
       <p className="text-sm font-semibold text-[var(--ad-yellow-text)]">
         {t("{count} sessions on this page can be reviewed for Release migration", {
-          count: candidates.length,
+          count: candidates,
         })}
       </p>
       <p className="mt-1 text-xs text-[var(--ad-text-muted)]">
@@ -1207,7 +1263,7 @@ function SessionPinMigration({ canMigrate, onDone, rows }: {
       ) : null}
       <button
         className="mt-3 min-h-11 rounded-md border border-[var(--ad-border)] bg-[var(--ad-surface)] px-3 text-sm font-semibold disabled:opacity-50"
-        disabled={!canMigrate || migratable.length === 0}
+        disabled={!ready || running}
         onClick={requestMigration}
         type="button"
       >
@@ -1223,7 +1279,13 @@ function SessionPinMigration({ canMigrate, onDone, rows }: {
         {result.commandId ? <a className="ml-2 underline" href={`/admin/system/audit?commandId=${encodeURIComponent(result.commandId)}`}>{result.commandId}</a> : null}
         {result.error ? <RequestErrorDetails technical={operatorErrorCopy(result.error instanceof Error ? result.error : JSON.stringify(result.error)).technical} /> : null}
       </div>)}
-      {confirmation ? (
+      {pendingId || canRetryOriginal ? (
+        <button className="mt-2 min-h-11 text-sm font-semibold underline disabled:opacity-50"
+          type="button" disabled={running || (!pendingId && !fresh)} onClick={() => void resolveLastMigration()}>
+          {pendingId ? t("Check migration status") : t("Retry original migration")}
+        </button>
+      ) : null}
+      {confirmation?.source === state.data && ready ? (
         <ConfirmDialog onClose={() => setConfirmation(null)} spec={confirmation} />
       ) : null}
     </div>
@@ -1247,7 +1309,7 @@ function AuthorityTable({
   const format = useAdminFormat();
   if (!state.data && state.loading)
     return <Loading authority={AUTHORITY_LABELS[authority]} state={state} />;
-  if (!state.data) return null;
+  if (!state.data || (!state.data.configured && !rows.length)) return null;
   if (!rows.length)
     return (
       <EmptyState
@@ -1328,12 +1390,7 @@ function Pager({
   trail: string[];
 }) {
   const { t } = useAdminI18n();
-  const cursorKey =
-    authority === "sessions"
-      ? "sessionCursor"
-      : authority === "usage"
-        ? "usageCursor"
-        : "eventCursor";
+  const cursorKey = cursorKeys[authority];
   const cursor = query[cursorKey];
   if (rowCount === 0 && !cursor) return null;
   return (
@@ -1363,30 +1420,16 @@ const AUTHORITY_LABELS: Record<ChatOpsAuthority, string> = {
 // INTENT: 横幅不再重复 authority 的名字 —— 顶栏那行 Freshness 已经逐个报了
 // 「Usage: unavailable」，而它就贴在对应的那张表上方。文案与技术详情全部走
 // ui/request-error-copy.ts，认不出的错误如实说「原因未能识别」。
-function AuthorityError({
-  authority,
-  query,
-  retry,
-  state,
-}: {
-  authority: ChatOpsAuthority;
-  query: ChatOpsQuery;
-  retry: (query: ChatOpsQuery, authority: ChatOpsAuthority) => Promise<void>;
-  state: AuthorityState;
-}) {
-  if (state.error === null || state.error === undefined) return null;
+function AuthorityError({ state }: { state: AuthorityState }) {
+  if (state.error === null) return null;
   return (
     <AuthorityRequestError requestKind="read"
-      cause={state.error}
-      message={authorityMessage(state.error, authority)}
-      onRetry={() => void retry(query, authority)}
+      cause={state.cause}
+      message={state.error}
+      onRetry={() => void state.refresh()}
       snapshotAt={state.data ? state.refreshedAt : null}
     />
   );
-}
-
-function authorityMessage(error: unknown, authority: string) {
-  return error instanceof Error ? error.message : `${authority} authority request failed`;
 }
 
 function DiagnosticsNotice({ data }: { data: ChatResponse | null }) {
@@ -1405,13 +1448,16 @@ function DiagnosticsNotice({ data }: { data: ChatResponse | null }) {
   );
 }
 
-function diagnosticKey(diagnostics: Diagnostics | undefined) {
-  if (!diagnostics || diagnostics.reason === "missing_url")
+function diagnosticKey(diagnostics: ChatOpsDiagnostics | undefined) {
+  if (!diagnostics) return "Chat Service is not connected.";
+  if (diagnostics.reason === "missing_url")
     return "Chat Service is not connected: CHAT_SERVICE_URL is missing.";
   if (diagnostics.reason === "unauthorized")
     return "Chat Service rejected the internal admin token.";
   if (diagnostics.reason === "bad_json")
     return "Chat Service returned invalid JSON.";
+  if (diagnostics.reason === "contract_mismatch")
+    return "Chat Service returned incompatible diagnostics.";
   return "Chat Service is configured but unreachable.";
 }
 
@@ -1425,7 +1471,10 @@ function Freshness({
   const { t } = useAdminI18n();
   const format = useAdminFormat();
   const label = t(authority);
-  const time = state.refreshedAt ? format.time(state.refreshedAt) : t("unknown");
+  const checkedAt = state.data?.checkedAt;
+  const time = checkedAt
+    ? <time dateTime={checkedAt}>{format.dateTime(checkedAt)}</time>
+    : state.refreshedAt ? format.time(state.refreshedAt) : t("unknown");
   if (state.loading && state.data)
     return (
       <span>

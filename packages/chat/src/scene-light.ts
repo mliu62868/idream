@@ -194,6 +194,7 @@ export async function projectLightweightScene(
     ], {
       maxTokens: 320,
       signal: input.signal,
+      allowRetry: false,
     }).result();
 
     if (message.stopReason !== "stop") return unchanged();

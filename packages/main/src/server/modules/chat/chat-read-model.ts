@@ -191,10 +191,9 @@ export async function chatStreamAuthority(userId: string, assistantMessageId: st
   if (expectedAttempt !== undefined && turn.attempt !== expectedAttempt) {
     throw Errors.conflict("Stream belongs to a superseded Chat attempt", { reason: "version_mismatch" });
   }
-  // A lost admission ACK leaves Main pending and cancellation can still release
-  // its unused quota. No local text may escape in that state. A committed sent
-  // terminal is sufficient evidence even when it arrived before the admission ACK.
-  if (!turn.admittedAt && turn.assistantStatus !== "sent") {
+  // Admission survives Stop, failure and moderation. Only an active admitted
+  // reply may stream provisional text. A sent commit can precede the ACK.
+  if (turn.assistantStatus !== "sent" && !(turn.assistantStatus === "generating" && turn.admittedAt)) {
     throw Errors.conflict("Chat attempt has not been confirmed for delivery");
   }
   return { attempt: turn.attempt };
@@ -245,6 +244,18 @@ export async function chatTurnForEffect(turnId: string) {
   });
   if (!turn) throw Errors.notFound("Chat turn not found");
   return turn;
+}
+
+/** Same projection as history, scoped to the one accepted send. */
+export async function currentSendReceipt(userId: string, turnId: string) {
+  const turn = await prisma.chatTurn.findFirst({
+    where: { id: turnId, session: { userId } }, select: PUBLIC_TURN_SELECT,
+  });
+  if (!turn) throw Errors.conflict("This message was deleted.", { reason: "chat_send_deleted" });
+  const { policyCode } = jsonRecord(turn.terminalEvidence);
+  const receipt = begunResult(turn, true, null, typeof policyCode === "string" ? policyCode : undefined);
+  const [assistant] = await enrichAttachmentMedia([receipt.assistant], userId);
+  return { ...receipt, assistant: assistant! };
 }
 
 export function begunResult(
@@ -488,11 +499,14 @@ const PUBLIC_FAILURE_CODES = new Set([
 ]);
 
 function publicFailureCode(evidence: Prisma.JsonValue | null): { failureCode?: string } {
-  const code = jsonRecord(evidence).failureCode;
+  const { failureCode: code, reason, authority } = jsonRecord(evidence);
+  if (authority === "main_admission_expiry" && code === "admission_expired" && reason === "snapshot_invalid") {
+    return { failureCode: "snapshot_invalid" };
+  }
   return typeof code === "string" && PUBLIC_FAILURE_CODES.has(code) ? { failureCode: code } : {};
 }
 
-async function enrichAttachmentMedia(messages: Array<Record<string, unknown>>, userId: string) {
+async function enrichAttachmentMedia<T extends Record<string, unknown>>(messages: T[], userId: string) {
   const ids = new Set<string>();
   const jobIds = new Set<string>();
   for (const message of messages) {

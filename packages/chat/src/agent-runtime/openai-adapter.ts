@@ -12,6 +12,16 @@ import type { CompanionModelRequestEvidence, CompanionModelTokenUsage, PreparedT
 import { estimateModelRequestInputTokens } from "./model-request-format";
 
 export type TokenUsage = CompanionModelTokenUsage;
+/** Local measurements only. No reasoning, tool arguments or text are copied. */
+export interface ModelRequestTiming {
+  purpose: NonNullable<CompanionModelRequestEvidence["purpose"]> | "reply";
+  usage: TokenUsage | null;
+  startedAt: number;
+  ms: number;
+  headersMs: number | null;
+  firstTokenMs: number | null;
+  firstTextMs: number | null;
+}
 export interface OpenAiCompatibleAdapterOptions {
   profile: PreparedTurnProfile;
   apiKey: string;
@@ -20,11 +30,14 @@ export interface OpenAiCompatibleAdapterOptions {
   samplingTemperature?: number;
   responseFormat?: { type: "json_schema"; json_schema: { name: string; strict: true; schema: Record<string, unknown> } };
   observeRequest?: (evidence: CompanionModelRequestEvidence) => void | Promise<void>;
+  observeTiming?: (timing: ModelRequestTiming) => void;
   observeUsage?: (usage: TokenUsage | undefined, request: CompanionModelRequestEvidence) => void;
   fetch?: typeof globalThis.fetch;
 }
 export interface InvocationOptions {
   signal?: AbortSignal;
+  /** A caller with a single physical request budget cannot spend it twice. */
+  allowRetry?: boolean;
   purpose?: "compaction" | "warmup" | "media_extraction" | "media_body";
   maxTokens?: number;
   stop?: readonly string[];
@@ -134,6 +147,11 @@ async function providerFailureCode(response: Response, signal: AbortSignal): Pro
       body += decoder.decode(chunk.value, { stream: true });
     }
     return isContextWindowExceededError(body) ? CONTEXT_WINDOW_EXCEEDED_CODE : "PROVIDER_HTTP_ERROR";
+  } catch (error) {
+    // The diagnostic body can refine a known 4xx, never turn it into a
+    // retryable transport failure. Caller cancellation still wins.
+    if (!(error instanceof ProviderError) || (error.code !== "TRANSPORT" && error.code !== "MODEL_FIRST_TOKEN_TIMEOUT")) throw error;
+    return "PROVIDER_HTTP_ERROR";
   } finally {
     // Releasing an error response must not wait for a provider's cleanup.
     void reader.cancel().catch(() => undefined);
@@ -230,7 +248,10 @@ function readStreamChunk<T>(
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(modelAbortReason(signal));
     signal.addEventListener("abort", onAbort, { once: true });
-    reader.read().then(resolve, reject).finally(() => {
+    reader.read().then(resolve, (cause: unknown) => {
+      reject(signal.aborted ? modelAbortReason(signal)
+        : new ProviderError("OpenAI-compatible provider connection interrupted", "TRANSPORT", { cause }));
+    }).finally(() => {
       signal.removeEventListener("abort", onAbort);
     });
   });
@@ -390,10 +411,11 @@ export class OpenAiCompatibleAdapter {
     stream: AssistantMessageEventStream, output: AssistantMessage): Promise<void> {
     const request = this.prepareRequest(messages, options);
     const progress = { started: false };
+    const retryAllowed = options.allowRetry ?? true;
     try {
-      await this.dispatch(request, options, stream, output, progress, true);
+      await this.dispatch(request, options, stream, output, progress, retryAllowed);
     } catch (error) {
-      if (!retryFollows(error, progress, options.signal, true)) throw error;
+      if (!retryFollows(error, progress, options.signal, retryAllowed)) throw error;
       // The failed request published nothing to Pi; start the retry from the
       // same pristine message so no receipt of the failed attempt leaks into it.
       this.receipts.delete(output);
@@ -454,13 +476,17 @@ export class OpenAiCompatibleAdapter {
   private async dispatch(request: { serializedBody: string; requestEvidence: CompanionModelRequestEvidence },
     options: InvocationOptions, stream: AssistantMessageEventStream, output: AssistantMessage,
     progress: { started: boolean }, retryAllowed: boolean): Promise<void> {
-    const { profile, observeRequest, observeUsage } = this.config;
+    const { profile, observeRequest, observeUsage, observeTiming } = this.config;
     let failure: unknown;
     const { serializedBody, requestEvidence } = request;
     const timeout = linkedSignal(options.signal);
     let firstToken = true;
     let firstTokenTimer: NodeJS.Timeout | undefined;
     let requestStarted = false;
+    let startedAt = 0;
+    let headersMs: number | null = null;
+    let firstTokenMs: number | null = null;
+    let firstTextMs: number | null = null;
     let usage: TokenUsage | undefined;
     // Pi sees the message only once the provider produced content (or a
     // complete empty answer), so a retryable failure leaves no half message.
@@ -478,6 +504,7 @@ export class OpenAiCompatibleAdapter {
       // first-token window starts only when its physical request can begin.
       firstTokenTimer = setTimeout(() => timeout.abort(new ProviderError("model first-token timeout", "MODEL_FIRST_TOKEN_TIMEOUT")), profile.timeout.firstTokenMs);
       requestStarted = true;
+      if (observeTiming) startedAt = performance.now();
       const response = await this.request(chatCompletionsUrl(profile.baseUrl), {
         method: "POST", headers: { "user-agent": "idream-chat/pi-provider", authorization: `Bearer ${this.apiKey}`,
           "content-type": "application/json", accept: "text/event-stream" },
@@ -487,6 +514,7 @@ export class OpenAiCompatibleAdapter {
         if (error instanceof ProviderError) throw error;
         throw new ProviderError("OpenAI-compatible provider is unreachable", "TRANSPORT", { cause: error });
       });
+      if (observeTiming) headersMs = Math.round(performance.now() - startedAt);
       if (!response.ok) {
         const code = [400, 413, 422].includes(response.status)
           ? await providerFailureCode(response, timeout.signal) : "PROVIDER_HTTP_ERROR";
@@ -546,13 +574,18 @@ export class OpenAiCompatibleAdapter {
           progressed = true;
         }
         for (const call of delta?.tool_calls ?? []) {
-          const state = ensure(`tool:${call.index ?? 0}`, "toolCall", call.id);
+          const index = call.index ?? 0;
+          if (!Number.isSafeInteger(index) || index < 0) throw new ProviderError("provider tool call index is invalid", "INVALID_RESPONSE");
+          const state = ensure(`tool:${index}`, "toolCall", call.id);
           const block = state.block as ToolCall;
-          block.id ||= call.id ?? "";
+          // A stable index must never splice another call's arguments onto
+          // the identity used for the Main effect receipt.
+          if (typeof block.id !== "string" || !block.id.trim() || (call.id != null && call.id !== block.id)) {
+            throw new ProviderError("provider tool call identity is invalid", "INVALID_RESPONSE");
+          }
           if (call.function?.name) block.name += call.function.name;
           const argumentsDelta = call.function?.arguments ?? "";
           appendOutput(state, argumentsDelta);
-          if (!block.id) throw new ProviderError("provider tool call omitted its id", "INVALID_RESPONSE");
           block.arguments = parseStreamingJson(state.text);
           stream.push({ type: "toolcall_delta", contentIndex: state.index, delta: argumentsDelta, partial: output });
           progressed ||= Boolean(call.function?.name || argumentsDelta);
@@ -576,6 +609,10 @@ export class OpenAiCompatibleAdapter {
           try { payload = JSON.parse(data); }
           catch { throw new ProviderError("provider sent a non-JSON stream event", "INVALID_RESPONSE"); }
           if (processPayload(payload)) {
+            if (observeTiming && firstTextMs === null) {
+              firstTokenMs ??= Math.round(performance.now() - startedAt);
+              if (payload.choices?.[0]?.delta?.content?.trim()) firstTextMs = Math.round(performance.now() - startedAt);
+            }
             if (firstToken) clearTimeout(firstTokenTimer);
             firstToken = false;
             timeout.resetIdle(profile.timeout.idleMs);
@@ -614,6 +651,7 @@ export class OpenAiCompatibleAdapter {
       failure = error;
       throw error;
     } finally {
+      const finishedAt = observeTiming ? performance.now() : 0;
       clearTimeout(firstTokenTimer);
       timeout.clear();
       if (usage) {
@@ -627,6 +665,10 @@ export class OpenAiCompatibleAdapter {
       // reply usage counts only the request chain that produced the answer.
       if (requestStarted) observeUsage?.(usage, retryFollows(failure, progress, options.signal, retryAllowed)
         ? { ...requestEvidence, retried: true } : requestEvidence);
+      if (requestStarted) observeTiming?.({
+        purpose: requestEvidence.purpose ?? "reply", usage: usage ?? null, startedAt,
+        ms: Math.round(finishedAt - startedAt), headersMs, firstTokenMs, firstTextMs,
+      });
     }
   }
 }

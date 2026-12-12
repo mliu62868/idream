@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { RuntimeChatMessage as ChatMessage, RuntimeChatSession as ChatSession } from "@/lib/public-api-contracts";
-import { chatFailureCopy } from "@/lib/chat-failure-copy";
+import { chatFailureCode, chatFailureCopy } from "@/lib/chat-failure-copy";
 import { isLocalChatMessageId } from "./chat-message-actions";
 import { chatSessionPage, mergeChatSessionSnapshot } from "./chat/chat-session-page";
 
@@ -13,6 +13,7 @@ type ChatStreamMessage = {
 };
 type ChatStreamAuthorityOutcome = "in_progress" | "terminal_content" | "terminal_empty";
 type LocalStreamState = { readonly attempt?: number; readonly content: string; readonly stopped: boolean };
+const REVISION_STATUSES = new Set(["pending", "generating", "sent", "blocked", "failed", "cancelled"]);
 const STOPPED_REPLY_STATUS = "cancelled";
 export const CHAT_STREAM_RECONNECT_NOTICE = "Reply interrupted. Reconnecting…";
 // SPEC: EventSource reconnects by itself (Chat closes each SSE response after
@@ -73,6 +74,12 @@ export function chatStreamMessageIsInProgress(message: ChatStreamMessage) {
     (message.status === "generating" || message.status === "pending");
 }
 
+// Main versions a Turn through its assistant row. Proactive Turns have no
+// visible user bubble, and a visible user row never carries the attempt.
+export function chatReplyForMessage(messages: readonly ChatMessage[], messageId: string) {
+  return messages.find(row => row.role === "assistant" && (row.id === messageId || row.replyToMessageId === messageId));
+}
+
 export function chatStreamMessagesNeedReconciliation(
   messages: readonly (ChatStreamMessage & { readonly id?: string })[],
 ) {
@@ -96,11 +103,14 @@ export function chatStreamVisibleText(streamed: string, floor: string): string {
  *         会话里，扫描整个 messages 会让一条正常会话被那条旧记录永远钉上错误提示。
  */
 export function chatStreamLatestReplyFailed(
-  messages: readonly (ChatStreamMessage & { readonly attachments?: readonly unknown[] | null })[],
+  messages: readonly (ChatStreamMessage & Pick<ChatMessage, "failureCode" | "replyInterrupted"> & { readonly attachments?: readonly unknown[] | null })[],
 ) {
   const latest = messages.at(-1);
   if (!latest) return false;
   if (latest.status === "cancelled") return false;
+  // The bubble already explains these failures. A generic retry prompt would
+  // contradict the instruction to send a new message after context loss.
+  if (latest.replyInterrupted || latest.failureCode === "admission_expired" || latest.failureCode === "snapshot_invalid") return false;
   // An attachment card already states why this turn has no text.
   if (latest.attachments?.length) return false;
   return chatStreamMessageIsTerminal(latest) && !latest.content.trim();
@@ -159,8 +169,8 @@ type DeliveryOptions = {
   onStatus: (status: string | null) => void;
   /** Clears `status` only if it is still the visible status. */
   onStatusClear?: (status: string) => void;
-  /** A generating reply lost its live stream; the authority poll should hurry. */
-  onStreamUnhealthy?: () => void;
+  /** A lost stream or an incomplete receipt needs a fresh Main read. */
+  onReconcileNeeded?: () => void;
 };
 
 // Main owns durable replies. This module owns only their browser delivery:
@@ -174,7 +184,9 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
   const sessionMutationEpochRef = useRef(0);
   const sessionReads = useRef({ started: 0, applied: 0 });
   const localStreamStateRef = useRef(new Map<string, LocalStreamState>());
-  const observedRepliesRef = useRef(new Map<string, { attempt: number; terminal: boolean }>());
+  // Missing means unseen. Null records a confirmed deletion until the session
+  // is reset, so a delayed send or revision receipt cannot restore the Turn.
+  const observedRepliesRef = useRef(new Map<string, { attempt: number; terminal: boolean; readOrder?: number } | null>());
   const streamSources = useRef(new Map<string, EventSource>());
   const stoppingRef = useRef(false);
   const stoppingAttemptsRef = useRef(new Map<string, number>());
@@ -240,7 +252,7 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
   // SPEC: A dropped stream says so only after the grace period, and only while
   //       its reply is still generating; an `open` or the next delta clears it.
   function noteStreamDisconnected(assistantId: string, attempt: number, dead: boolean) {
-    if (dead) latest.current.onStreamUnhealthy?.();
+    if (dead) latest.current.onReconcileNeeded?.();
     if (disconnectTimersRef.current.has(assistantId) || reconnectNoticesRef.current.has(assistantId)) return;
     const timer = window.setTimeout(() => {
       disconnectTimersRef.current.delete(assistantId);
@@ -248,7 +260,7 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
       if (!mountedRef.current || observed?.attempt !== attempt || observed.terminal) return;
       reconnectNoticesRef.current.add(assistantId);
       setStatus(CHAT_STREAM_RECONNECT_NOTICE);
-      latest.current.onStreamUnhealthy?.();
+      latest.current.onReconcileNeeded?.();
     }, CHAT_STREAM_RECONNECT_NOTICE_DELAY_MS);
     disconnectTimersRef.current.set(assistantId, timer);
   }
@@ -348,7 +360,7 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     }
     // A reply can keep the same attempt and status while its quote is cancelled
     // or a job is accepted. Older snapshots must not restore the prior card.
-    if (!isCurrent() || signal?.aborted || order <= sessionReads.current.applied || !applySession(session)) return null;
+    if (!isCurrent() || signal?.aborted || order <= sessionReads.current.applied || !applySession(session, order)) return null;
     sessionReads.current.applied = order;
     return session;
   }
@@ -378,17 +390,28 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     latest.current.onRepliesInvalidated(messageIds);
   }
 
-  function applySession(session: ChatSession): boolean {
+  function applySession(session: ChatSession, order: number): boolean {
     if (!mountedRef.current || session.id !== latest.current.conversationId) return false;
     if (session.messages.some(replyHasRegressed)) return false;
+    const page = chatSessionPage(session);
     let recoveredStream = false;
     const invalidated: string[] = [];
+    // Only a complete transcript proves that another tab removed a reply.
+    // Retire its closed/reconnecting source and any pending reconnect notice.
+    if (!page.hasEarlier) {
+      const present = new Set(session.messages.map(message => message.id));
+      for (const [id, observed] of observedRepliesRef.current) {
+        if (!observed || present.has(id)) continue;
+        observedRepliesRef.current.set(id, null);
+        invalidated.push(id);
+      }
+    }
     for (const message of session.messages) {
       const observed = observedRepliesRef.current.get(message.id);
       const local = localStreamStateRef.current.get(message.id);
-      if ((typeof message.attempt === "number" && observed !== undefined && message.attempt > observed.attempt)
+      if ((typeof message.attempt === "number" && observed && message.attempt > observed.attempt)
         || (local && local.attempt !== message.attempt)) invalidated.push(message.id);
-      if (observeReply(message)) recoveredStream = true;
+      if (observeReply(message, order)) recoveredStream = true;
     }
     if (invalidated.length) {
       sessionMutationEpochRef.current += 1;
@@ -396,15 +419,15 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     }
     if (recoveredStream) setStatus(null);
     const delivered = applyLocalStreamState(session.messages, localStreamStateRef.current);
-    const page = chatSessionPage(session);
     setMessages(current => mergeChatSessionSnapshot(current, delivered, page));
     latest.current.onSession(session);
     return true;
   }
 
   function replyHasRegressed(message: ChatMessage) {
-    if (typeof message.attempt !== "number") return false;
     const observed = observedRepliesRef.current.get(message.id);
+    if (observed === null) return true;
+    if (typeof message.attempt !== "number") return false;
     // Main restarts failed/cancelled replies only by incrementing the attempt.
     // Keep terminal payloads refreshable (for example, delivered attachments),
     // but never let an older read or admission ACK make that attempt active again.
@@ -414,9 +437,9 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
 
   // Both session snapshots and Voice Call receipts can deliver Main's terminal
   // row before SSE finishes. Revoke that source before any queued delta can run.
-  function observeReply(message: ChatMessage) {
+  function observeReply(message: ChatMessage, readOrder?: number) {
     const terminal = chatStreamMessageIsTerminal(message);
-    if (typeof message.attempt === "number") observedRepliesRef.current.set(message.id, { attempt: message.attempt, terminal });
+    if (typeof message.attempt === "number") observedRepliesRef.current.set(message.id, { attempt: message.attempt, terminal, readOrder });
     if (!terminal) return false;
     if (message.status !== STOPPED_REPLY_STATUS) localStreamStateRef.current.delete(message.id);
     dropStreamText(message.id);
@@ -433,24 +456,29 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     optimisticMessageId?: string,
   ) {
     if (!mountedRef.current) return;
-    context({ invalidate: true });
     const observed = observedRepliesRef.current.get(assistant.id);
     // The optimistic turn is the local user bubble plus its typing placeholder.
     const isOptimistic = (message: ChatMessage) => optimisticMessageId !== undefined
       && (message.id === optimisticMessageId || message.replyToMessageId === optimisticMessageId);
-    if (typeof assistant.attempt === "number") {
-      if (replyHasRegressed(assistant)) {
-        setMessages(current => current.filter(message => !isOptimistic(message)));
-        return;
-      }
-      if (observed !== undefined && observed.attempt < assistant.attempt) invalidateReplies([assistant.id]);
+    // Voice Call repeats admission while it waits. Once streaming starts,
+    // even a disconnected source keeps its cards and outstanding Main read.
+    const emptyAdmission = assistant.status === "generating" && !assistant.content && !assistant.attachments?.length;
+    const repeatedAdmission = observed && observed.attempt === assistant.attempt
+      && (assistant.status === "pending" || (emptyAdmission && localStreamStateRef.current.get(assistant.id)?.attempt === assistant.attempt));
+    if (replyHasRegressed(assistant) || repeatedAdmission) {
+      if (optimisticMessageId) setMessages(current => current.filter(message => !isOptimistic(message)));
+      return;
     }
+    context({ invalidate: true });
+    if (observed && typeof assistant.attempt === "number" && observed.attempt < assistant.attempt) invalidateReplies([assistant.id]);
     if (observeReply(assistant)) setStatus(null);
     // Typed sends replace their optimistic bubble and start with an empty stream.
     // Voice Call receipts can already carry a partial reply; retain that text.
-    const typedStream = Boolean(optimisticMessageId && streamUrl && assistant.status !== "blocked");
+    // A pending receipt also has a URL. Main only permits streaming once it
+    // confirms admission, for both typed messages and Voice Call turns.
+    const liveUrl = assistant.status === "generating" ? streamUrl : null;
     const delivered = applyLocalStreamState(
-      [userMessage, typedStream ? { ...assistant, content: "" } : assistant],
+      [userMessage, optimisticMessageId && liveUrl ? { ...assistant, content: "" } : assistant],
       localStreamStateRef.current,
     );
     setMessages(current => mergeCanonicalMessages(
@@ -459,8 +487,36 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     ));
     if (assistant.status === "blocked") {
       if (optimisticMessageId) setStatus("That message was blocked by our safety policy.");
-    } else if (streamUrl && (optimisticMessageId ? assistant.status === "generating" : chatStreamMessageIsInProgress(assistant))) {
-      streamAssistant(streamUrl, assistant.id, assistant.content);
+    } else if (liveUrl) {
+      streamAssistant(liveUrl, assistant.id, assistant.content);
+    }
+  }
+
+  // Revision receipts do not contain the updated transcript.
+  // Reject reads started during the write and retry only the GET if it fails.
+  async function refreshCommittedRevision() {
+    const revision = context({ invalidate: true });
+    try {
+      return await revision.refresh();
+    } catch {
+      if (!revision.isCurrent()) return null;
+      await new Promise(resolve => window.setTimeout(resolve, 500));
+      return revision.refresh().catch(() => {
+        if (revision.isCurrent()) setStatus("Change saved. Reload this chat to see the latest reply.");
+        return null;
+      });
+    }
+  }
+
+  async function readRevisedReply(reply: ChatMessage) {
+    if (replyHasRegressed(reply)) return;
+    const isActive = currentLifecycle();
+    if (observedRepliesRef.current.get(reply.id)?.attempt !== reply.attempt) invalidateReplies([reply.id]);
+    observeReply(reply);
+    const session = await refreshCommittedRevision();
+    if (isActive() && reply.status === "blocked" && session?.messages.some(message =>
+      message.id === reply.id && message.attempt === reply.attempt && message.status === "blocked")) {
+      setStatus("That message was blocked by our safety policy.");
     }
   }
 
@@ -472,6 +528,7 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     allowPaidImage: boolean;
   }): Promise<"applied" | "quota_exhausted" | "failed"> {
     const isActive = currentLifecycle();
+    const expectedReply = chatReplyForMessage(latest.current.messages, messageId);
     context({ invalidate: true });
     let accepted = false;
     try {
@@ -487,6 +544,7 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
       }
       if (!response.ok) {
         const failure = await response.json().catch(() => null);
+        if (!isActive()) return "failed";
         if (response.status === 409) await refresh().catch(() => undefined);
         if (isActive()) setStatus(chatFailureCopy(failure, "Couldn't edit the message. Please try again."));
         return "failed";
@@ -494,21 +552,12 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
       const payload = await response.json() as { assistantMessageId?: string; attempt?: number; status?: string };
       if (!isActive()) return "failed";
       const { assistantMessageId, attempt: revisedAttempt, status } = payload;
-      if (!assistantMessageId || revisedAttempt !== attempt + 1 || !status) throw new Error("Invalid chat edit receipt");
+      if (!assistantMessageId || assistantMessageId !== expectedReply?.id || revisedAttempt !== attempt + 1
+        || !status || !REVISION_STATUSES.has(status)) {
+        throw new Error("Invalid chat edit receipt");
+      }
       accepted = true;
-      const reply = { id: assistantMessageId, role: "assistant", attempt: revisedAttempt, content: "", status };
-      if (replyHasRegressed(reply)) return "applied";
-      // Also reject GETs started while PATCH was in flight.
-      const revision = context({ invalidate: true });
-      if (observedRepliesRef.current.get(assistantMessageId)?.attempt !== revisedAttempt) {
-        invalidateReplies([assistantMessageId]);
-        observeReply(reply);
-      }
-      const session = await revision.refresh();
-      if (isActive() && status === "blocked" && session?.messages.some(message =>
-        message.id === assistantMessageId && message.attempt === revisedAttempt)) {
-        setStatus("That message was blocked by our safety policy.");
-      }
+      await readRevisedReply({ id: assistantMessageId, role: "assistant", attempt: revisedAttempt, content: "", status });
       return "applied";
     } catch {
       if (isActive()) setStatus("Couldn't edit the message. Please try again.");
@@ -516,33 +565,66 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     }
   }
 
-  async function regenerate(messageId: string) {
+  // An advanced attempt may originate in another tab. After an uncertain
+  // receipt, report only what Main shows now and never repeat the command.
+  async function reconcileReply(messageId: string, attempt: number, fallback: string, ordinal?: number) {
+    const isActive = currentLifecycle();
+    const session = await context({ invalidate: true }).refresh().catch(() => null);
+    if (!isActive()) return;
+    const current = session?.messages.find(row => row.id === messageId);
+    if (ordinal !== undefined && current?.replyVersions?.some(version => version.current && version.ordinal === ordinal)) {
+      setStatus("That version is currently selected.");
+    } else if (current?.attempt && current.attempt > attempt) {
+      setStatus("This reply changed. Showing the latest version.");
+    } else if (session && !current && !chatSessionPage(session).hasEarlier) {
+      setStatus("This message is no longer in the chat.");
+    } else {
+      setStatus(fallback);
+    }
+  }
+
+  async function regenerate(messageId: string, attempt: number) {
     const isActive = currentLifecycle();
     context({ invalidate: true });
+    const unknown = "Couldn't confirm the new reply. Reload this chat to check.";
     try {
-      const response = await fetchForSession(`/api/v1/messages/${encodeURIComponent(messageId)}/regenerate`, { method: "POST" });
+      const response = await fetchForSession(`/api/v1/messages/${encodeURIComponent(messageId)}/regenerate`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ attempt }),
+      });
+      if (!isActive()) return;
       if (!response.ok) {
         const failure = await response.json().catch(() => null);
-        if (isActive()) setStatus(chatFailureCopy(failure, "Couldn't regenerate. Please try again."));
+        if (!isActive()) return;
+        if (response.status === 409 || response.status === 404 || response.status >= 500) {
+          return reconcileReply(messageId, attempt, chatFailureCopy(failure, unknown));
+        }
+        setStatus(chatFailureCopy(failure, "Couldn't regenerate. Please try again."));
         return;
       }
-      const payload = await response.json() as { assistantMessageId?: string; attempt?: number; streamUrl?: string | null; status?: "pending" | "generating" };
+      const payload = await response.json() as { assistantMessageId?: string; attempt?: number; status?: string };
       if (!isActive()) return;
-      const newId = payload.assistantMessageId;
-      if (!newId || !payload.streamUrl || typeof payload.attempt !== "number" || !Number.isSafeInteger(payload.attempt) || payload.attempt <= 0) {
-        setStatus("Couldn't regenerate. Please try again.");
-        return;
-      }
+      if (payload.assistantMessageId !== messageId || payload.attempt !== attempt + 1
+        || !payload.status || !REVISION_STATUSES.has(payload.status)) throw new Error("Invalid regeneration receipt");
+      const reply = { id: messageId, role: "assistant", attempt: payload.attempt, content: "", status: payload.status };
+      // A delayed admission may already be terminal. Fetch its body and cards
+      // from Main without replaying the command or opening an obsolete stream.
+      if (chatStreamMessageIsTerminal(reply)) return readRevisedReply(reply);
+      // A session read may already have delivered this attempt, including
+      // provisional text, attachments or the final reply.
+      const observed = observedRepliesRef.current.get(messageId);
+      if (observed === null || (observed && observed.attempt >= payload.attempt)) return;
       context({ invalidate: true });
-      if (replyHasRegressed({ id: newId, role: "assistant", attempt: payload.attempt, content: "", status: payload.status ?? "pending" })) return;
       invalidateReplies([messageId]);
-      observedRepliesRef.current.set(newId, { attempt: payload.attempt, terminal: false });
+      observeReply(reply);
       setMessages(current => current.map(message => message.id === messageId
-        ? { ...message, id: newId, attempt: payload.attempt, content: "", status: payload.status ?? "pending" }
+        ? { ...message, ...reply, attachments: undefined, replyVersions: undefined, failureCode: undefined,
+          replyInterrupted: undefined, replyLimitReached: undefined }
         : message));
-      if (payload.status === "generating") streamAssistant(payload.streamUrl, newId, "");
+      resumePendingStreams([reply]);
     } catch {
-      if (isActive()) setStatus("Couldn't regenerate. Please try again.");
+      if (isActive()) await reconcileReply(messageId, attempt, unknown);
     }
   }
 
@@ -551,24 +633,69 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
   async function selectVersion(messageId: string, ordinal: number, attempt: number): Promise<boolean> {
     const isActive = currentLifecycle();
     context({ invalidate: true });
+    const unknown = "Couldn't confirm the selected version. Reload this chat to check.";
     try {
       const response = await fetchForSession(`/api/v1/messages/${encodeURIComponent(messageId)}/versions/select`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ordinal, attempt }),
       });
-      if (!response.ok) {
-        const failure = await response.json().catch(() => null);
-        if (isActive()) setStatus(chatFailureCopy(failure, "Couldn't switch to that reply. Please try again."));
-        await refresh().catch(() => undefined);
+      if (!isActive()) return false;
+      const receipt = await response.json().catch(() => null);
+      if (!isActive()) return false;
+      if (!response.ok || receipt?.assistantMessageId !== messageId || receipt?.attempt !== attempt + 1 || receipt?.status !== "sent") {
+        await reconcileReply(messageId, attempt, chatFailureCopy(receipt, unknown), ordinal);
         return false;
       }
-      invalidateReplies([messageId]);
-      await refresh();
-      return true;
-    } catch {
-      if (isActive()) setStatus("Couldn't switch to that reply. Please try again.");
+      // applySession invalidates only the superseded attempt. A newer reply
+      // may already be streaming by the time this acknowledgement arrives.
+      const session = await refreshCommittedRevision();
+      if (!isActive() || !session) return false;
+      const current = session.messages.find(row => row.id === messageId);
+      if (current?.attempt === receipt.attempt && current?.status === "sent"
+        && (!current.replyVersions || current.replyVersions.some(version => version.current && version.ordinal === ordinal))) return true;
+      setStatus(current?.attempt && current.attempt > attempt ? "This reply changed. Showing the latest version." : unknown);
       return false;
+    } catch {
+      if (isActive()) await reconcileReply(messageId, attempt, unknown, ordinal);
+      return false;
+    }
+  }
+
+  async function deleteTurn(messageId: string, attempt: number) {
+    const isActive = currentLifecycle();
+    context({ invalidate: true });
+    const response = await fetchForSession(`/api/v1/messages/${encodeURIComponent(messageId)}`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ attempt }),
+    }).catch(() => null);
+    if (!isActive()) return;
+    const receipt = await response?.json().catch(() => null);
+    if (!isActive()) return;
+    if (response?.ok && receipt?.ok === true) {
+      removeTurn(messageId);
+      return;
+    }
+    if (response?.status === 404 && chatFailureCode(receipt) === "not_found") {
+      removeTurn(messageId);
+      setStatus("This message is no longer in the chat.");
+      return;
+    }
+    if (response && !response.ok && response.status !== 409 && response.status < 500) {
+      setStatus(chatFailureCopy(receipt, "Couldn't delete the message. Please try again."));
+      return;
+    }
+    const session = await context({ invalidate: true }).refresh().catch(() => null);
+    if (!isActive()) return;
+    const current = session && chatReplyForMessage(session.messages, messageId);
+    if (session && !current && !chatSessionPage(session).hasEarlier && !session.messages.some(row => row.id === messageId)) {
+      removeTurn(messageId);
+      setStatus("This message is no longer in the chat.");
+    } else if (current?.attempt && current.attempt > attempt) {
+      setStatus("This reply changed. Review it before deleting.");
+    } else {
+      setStatus(chatFailureCopy(receipt, "Couldn't confirm deletion. Reload this chat to check."));
     }
   }
 
@@ -581,7 +708,9 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     // Main deletes one complete Turn from either message id.
     const belongsToTurn = (message: ChatMessage) => message.id === messageId
       || (userMessageId !== undefined && (message.id === userMessageId || message.replyToMessageId === userMessageId));
-    invalidateReplies([...new Set([messageId, ...messages.filter(belongsToTurn).map(message => message.id)])]);
+    const removed = [...new Set([messageId, ...messages.filter(belongsToTurn).map(message => message.id)])];
+    for (const id of removed) observedRepliesRef.current.set(id, null);
+    invalidateReplies(removed);
     setMessages(current => current.filter(message => !belongsToTurn(message)));
   }
 
@@ -632,37 +761,42 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     streamSources.current.set(assistantId, source);
     localStreamStateRef.current.set(assistantId, { attempt, content: fallback, stopped: false });
     const isCurrentSource = () => !finished && streamSources.current.get(assistantId) === source;
+    const currentEvent = (event: Event) => {
+      if (!isCurrentSource()) return null;
+      const payload = parseStreamEvent(event);
+      return payload.attempt === undefined || payload.attempt === attempt ? payload : null;
+    };
     const showStreamText = (text: string) => {
       localStreamStateRef.current.set(assistantId, { attempt, content: text, stopped: false });
       queueStreamText(assistantId, text);
     };
 
-    const close = () => {
-      source.close();
-      // A late recovery from the previous attempt must not close the newer
-      // EventSource registered under the same durable assistant message id.
-      if (streamSources.current.get(assistantId) !== source) return;
-      streamSources.current.delete(assistantId);
-      dropStreamText(assistantId);
-      if (!localStreamStateRef.current.get(assistantId)?.stopped) {
-        localStreamStateRef.current.delete(assistantId);
-      }
-    };
-
-    const finish = async () => {
-      if (finished) return;
+    const finish = async (terminalError?: string) => {
       finished = true;
+      // EOF otherwise reconnects the browser during a slow Main read. Keep the
+      // closed source registered until Main confirms or supersedes this reply,
+      // so a lagging generating snapshot cannot reopen the same attempt either.
+      source.close();
+      flushStreamText();
+      clearReconnectNotice(assistantId);
+      if (!terminalError) setStatus(null);
       const recovery = context();
-      if (!streamed && fallback) {
+      if (!streamed && floor) {
         setMessages((current) =>
           current.map((message) =>
-            message.id === assistantId ? { ...message, content: fallback } : message,
+            message.id === assistantId ? { ...message, content: floor } : message,
           ),
         );
       }
       const outcome = await recoverAssistantFromSession(assistantId);
       if (!recovery.isCurrent()) return;
-      if (!streamed && !fallback && outcome === "terminal_empty") {
+      if (outcome === "in_progress") {
+        if (streamSources.current.get(assistantId) !== source) return;
+        latest.current.onReconcileNeeded?.();
+      }
+      if (terminalError) {
+        setStatus(terminalError);
+      } else if (!streamed && !fallback && outcome === "terminal_empty") {
         setMessages((current) => current.filter((message) => message.id !== assistantId));
         setStatus("Reply failed to load. Please try again.");
       }
@@ -673,9 +807,9 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     });
 
     source.addEventListener("delta", (event) => {
-      if (!isCurrentSource()) return;
+      const data = currentEvent(event);
+      if (!data) return;
       clearReconnectNotice(assistantId);
-      const data = parseStreamEvent(event);
       const delta = typeof data.delta === "string" ? data.delta : "";
       streamed += delta;
       const visible = chatStreamVisibleText(streamed, floor);
@@ -684,33 +818,50 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     });
 
     source.addEventListener("replace", (event) => {
-      if (!isCurrentSource()) return;
+      const data = currentEvent(event);
+      if (!data) return;
       clearReconnectNotice(assistantId);
-      const data = parseStreamEvent(event);
       streamed = typeof data.content === "string" ? data.content : "";
       floor = "";
       showStreamText(streamed);
     });
 
-    source.addEventListener("attachments_changed", (event) => {
-      const isCurrent = () => !finished && streamSources.current.get(assistantId) === source;
-      if (!isCurrent() || parseStreamEvent(event).attempt !== attempt) return;
-      // This read can overlap the focus check. Access errors reach the session
-      // owner and ordinary transport failures defer to the poller.
-      void context({ isCurrent }).refresh().catch(() => undefined);
+    // A concurrent poll covers a notification only when it started afterwards
+    // and its applied page actually included this reply.
+    let readingAttachments = false;
+    let changedAfter: number | null = null;
+    const covered = (order: number) => (observedRepliesRef.current.get(assistantId)?.readOrder ?? 0) > order;
+    source.addEventListener("attachments_changed", async (event) => {
+      if (currentEvent(event)?.attempt !== attempt) return;
+      changedAfter = sessionReads.current.started;
+      if (readingAttachments) return;
+      readingAttachments = true;
+      try {
+        while (changedAfter !== null && isCurrentSource()) {
+          const order = changedAfter;
+          changedAfter = null;
+          if (covered(order)) break;
+          const read = context({ isCurrent: isCurrentSource });
+          try {
+            await read.refresh();
+          } catch {
+            // Access errors revoke the source. For transient failures ask the
+            // serialized poller to retry rather than waiting for a heartbeat.
+            if (changedAfter === null && read.isCurrent() && !covered(order)) latest.current.onReconcileNeeded?.();
+          }
+        }
+      } finally {
+        readingAttachments = false;
+      }
     });
 
-    source.addEventListener("done", () => {
-      if (!isCurrentSource()) return;
-      flushStreamText();
-      clearReconnectNotice(assistantId);
-      setStatus(null);
-      void finish().finally(close);
+    source.addEventListener("done", event => {
+      if (currentEvent(event)) void finish();
     });
 
     source.addEventListener("error", (event) => {
-      if (!isCurrentSource()) return;
-      const payload = parseStreamEvent(event);
+      const payload = currentEvent(event);
+      if (!payload) return;
       if (chatStreamErrorDisposition(payload) === "reconnect") {
         // HTTP/auth/protocol failures can leave EventSource CLOSED, where it
         // will never reconnect itself. Let the authority poll reopen this same
@@ -726,15 +877,7 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
         noteStreamDisconnected(assistantId, attempt, dead);
         return;
       }
-      flushStreamText();
-      clearReconnectNotice(assistantId);
-      finished = true;
-      const recovery = context();
-      const terminalMessage = chatStreamTerminalErrorMessage(payload);
-      void recoverAssistantFromSession(assistantId).finally(() => {
-        if (recovery.isCurrent()) setStatus(terminalMessage);
-        close();
-      });
+      void finish(chatStreamTerminalErrorMessage(payload));
     });
   }
 
@@ -829,11 +972,13 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     const recovery = context();
     for (const delay of TERMINAL_RECOVERY_DELAYS_MS) {
       if (delay > 0) await new Promise(resolve => window.setTimeout(resolve, delay));
-      if (!recovery.isCurrent()) return "in_progress";
+      // A concurrent read can confirm the terminal row during retry backoff.
+      if (!recovery.isCurrent() || !streamSources.current.has(assistantId)) return "in_progress";
       try {
-        // Terminal recovery must not reopen the stream it is about to close.
-        const session = await readAndApplySession(recovery.isCurrent);
-        if (!session) return "in_progress";
+        // The closed source is still registered for this attempt. A newer
+        // attempt discovered during recovery must start streaming immediately.
+        const session = await recovery.refresh();
+        if (!session || !recovery.isCurrent()) return "in_progress";
         const assistant = session.messages.find(message => message.id === assistantId);
         if (!assistant || !chatStreamMessageIsTerminal(assistant)) continue;
         return assistant.content.trim() || assistant.attachments?.length ? "terminal_content" : "terminal_empty";
@@ -845,13 +990,14 @@ export function useChatReplyDelivery(options: DeliveryOptions) {
     return "in_progress";
   }
 
-  return { stopping, refresh, context, receiveTurn, edit, regenerate, selectVersion, removeTurn, reset, stop, streamHealthy };
+  return { stopping, refresh, context, receiveTurn, edit, regenerate, selectVersion, deleteTurn, reset, stop, streamHealthy };
 }
 
 function parseStreamEvent(event: Event): Record<string, unknown> {
   try {
     const data = (event as MessageEvent<string>).data;
-    return JSON.parse(data) as Record<string, unknown>;
+    const parsed = JSON.parse(data) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch {
     return {};
   }

@@ -29,6 +29,7 @@ const CHAT_FAILURE_COPY: Readonly<Record<string, string>> = {
   memory_updating: "Still updating this Character's memory. Try again in a few seconds.",
   // Chat never picked up the pending reply; the turn is kept for a new attempt.
   admission_expired: "This reply didn't start in time. Your message is saved — regenerate to try again.",
+  snapshot_invalid: "This reply's original context is unavailable. Send a new message to continue.",
 
   // —— 用户可以自己改的 ——
   message_too_long: "That message is too long. Shorten it and send again.",

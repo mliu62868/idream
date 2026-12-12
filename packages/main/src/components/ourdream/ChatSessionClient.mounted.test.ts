@@ -284,6 +284,21 @@ describe("ChatSessionClient streaming composer", () => {
     expect(container.querySelector('[data-message-id="user-1"] [data-testid="chat-private-turn"]')).toBeNull();
   });
 
+  it("distinguishes an unavailable original context from a retryable admission timeout", async () => {
+    sessionMessages = [opening, userTurn, { ...streamingReply, status: "failed", failureCode: "snapshot_invalid" }];
+    await mountSession();
+    expect(replyBubble()?.textContent).toContain("Send a new message");
+    expect(container.querySelector('[data-testid="chat-regenerate"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-edit-message"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chat-delete-message"]')).not.toBeNull();
+    expect(FakeEventSource.instances).toHaveLength(0);
+    await act(async () => root.render(null));
+    sessionMessages = [opening, userTurn, { ...streamingReply, status: "failed", failureCode: "admission_expired" }];
+    await mountSession();
+    expect(replyBubble()?.textContent).toContain("regenerate to try again");
+    expect(container.querySelector('[data-testid="chat-regenerate"]')).not.toBeNull();
+  });
+
   it("keeps the saved interrupted-reply notice after remount without restarting generation", async () => {
     sessionMessages = [opening, userTurn, { ...streamingReply, status: "failed", content: "", replyInterrupted: true }];
     await mountSession();
@@ -294,6 +309,16 @@ describe("ChatSessionClient streaming composer", () => {
     await act(async () => root.render(null));
     await mountSession();
     expect(replyBubble()?.textContent).toContain(notice);
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  it("keeps the specific failure guidance when a poll ends an unadmittable reply", async () => {
+    sessionMessages = [opening, userTurn, { ...streamingReply, status: "pending" }];
+    await mountSession();
+    sessionMessages = [opening, userTurn, { ...streamingReply, status: "failed", failureCode: "snapshot_invalid" }];
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await waitUntil(() => Boolean(replyBubble()?.textContent?.includes("Send a new message")));
+    expect(container.textContent).not.toContain("Reply failed to load. Please try again.");
     expect(FakeEventSource.instances).toHaveLength(0);
   });
 
@@ -759,6 +784,36 @@ describe("ChatSessionClient streaming composer", () => {
       .toEqual(["assistant-0", "user-0", "assistant-latest"]);
   });
 
+  it("discards earlier messages when a newer page replaced their cursor while loading", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const earlier = Promise.withResolvers<Response>();
+    const page = (turnId: string, hasEarlier = true) => Response.json({ ok: true, data: {
+      session: {
+        id: "session-1", ownerScope: "user:viewer-a", title: "Test chat", characterId: "character-1", character: { name: "Avery" },
+        messages: [{ id: turnId, role: "user", content: turnId, turnId }],
+      },
+      page: { hasEarlier, earliestTurnId: turnId },
+    } });
+    let latest = "turn-50";
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/chat/sessions/session-1") return page(latest);
+      if (url.includes("?beforeTurnId=turn-50")) return earlier.promise;
+      if (url.includes("?beforeTurnId=turn-150")) return page("turn-100");
+      return originalFetch(input, init);
+    });
+    await mountSession();
+    const load = () => container.querySelector<HTMLButtonElement>('[data-testid="chat-load-earlier"]');
+    await act(async () => load()!.click());
+    latest = "turn-150";
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await waitUntil(() => Boolean(container.querySelector('[data-message-id="turn-150"]')));
+    await act(async () => earlier.resolve(page("turn-1", false)));
+    expect(container.querySelector('[data-message-id="turn-1"]')).toBeNull();
+    await act(async () => load()!.click());
+    await waitUntil(() => Boolean(container.querySelector('[data-message-id="turn-100"]')));
+  });
+
   it("protects the submitted draft during admission and allows the next draft while the reply streams", async () => {
     await mountSession();
     await act(async () => typeMessage("hello there"));
@@ -896,6 +951,7 @@ describe("ChatSessionClient streaming composer", () => {
       sessionMessages = [opening, userTurn, {
         ...streamingReply,
         content: "The final reply",
+        attempt: 4,
         status: "sent",
       }];
       await mountSession();
@@ -913,11 +969,74 @@ describe("ChatSessionClient streaming composer", () => {
       await act(async () => deleteButton()?.click());
       await act(async () => deleteButton()?.click());
 
+      const deletions = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "DELETE");
+      expect(deletions).toHaveLength(1);
+      expect(deletions[0]?.[1]?.body).toBe(JSON.stringify({ attempt: 4 }));
+      expect(new Headers(deletions[0]?.[1]?.headers).get("content-type")).toBe("application/json");
       expect(container.querySelector('[data-message-id="user-1"]')).toBeNull();
       expect(replyBubble()).toBeNull();
       expect(container.querySelector('[data-message-id="assistant-0"]')).not.toBeNull();
     },
   );
+
+  it.each(["conflict", "lost", "missing", "server error", "malformed"] as const)(
+    "checks a proactive reply after a %s deletion without resubmitting",
+    async outcome => {
+      const reply = { ...streamingReply, status: "sent", attempt: 3, replyToMessageId: "hidden-directive", content: "Checking in" };
+      sessionMessages = [opening, reply];
+      await mountSession();
+      const before = sessionReads;
+      const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        if (String(input) !== "/api/v1/messages/assistant-1" || init?.method !== "DELETE") return originalFetch(input, init);
+        if (outcome === "server error") return Response.json({}, { status: 503 });
+        if (outcome === "malformed") return Response.json({ ok: false });
+        if (outcome === "conflict") {
+          sessionMessages = [opening, { ...reply, attempt: 4, content: "A newer version" }];
+          return Response.json({ error: { code: "conflict", details: { reason: "version_mismatch" } } }, { status: 409 });
+        }
+        sessionMessages = [opening];
+        if (outcome === "lost") throw new TypeError("Disconnected");
+        return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      });
+      const remove = () => replyBubble()?.querySelector<HTMLButtonElement>('[data-testid="chat-delete-message"]')?.click();
+      await act(async () => remove());
+      expect(container.textContent).toContain("Press Confirm delete to remove this reply.");
+      await act(async () => remove());
+      const deletions = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "DELETE");
+      expect(deletions).toHaveLength(1);
+      expect(deletions[0]?.[1]?.body).toBe(JSON.stringify({ attempt: 3 }));
+      if (outcome !== "missing") expect(sessionReads).toBe(before + 1);
+      if (outcome === "conflict") {
+        expect(replyBubble()?.textContent).toContain("A newer version");
+        expect(container.textContent).toContain("This reply changed. Review it before deleting.");
+      } else if (outcome === "lost" || outcome === "missing") {
+        expect(replyBubble()).toBeNull();
+        expect(container.textContent).toContain("This message is no longer in the chat.");
+      } else {
+        expect(replyBubble()?.textContent).toContain("Checking in");
+        expect(container.textContent).toContain("Couldn't confirm deletion. Reload this chat to check.");
+      }
+    },
+  );
+
+  it("drops delete confirmation when a newer reply arrives before the second click", async () => {
+    sessionMessages = [opening, userTurn, { ...streamingReply, status: "sent", content: "Original" }];
+    await mountSession();
+    const remove = () => container.querySelector<HTMLButtonElement>('[data-message-id="user-1"] [data-testid="chat-delete-message"]')!.click();
+    await act(async () => remove());
+    expect(container.textContent).toContain("Press Confirm delete");
+    sessionMessages = [opening, userTurn, { ...streamingReply, status: "sent", content: "Changed", attempt: 2 }];
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await waitUntil(() => Boolean(replyBubble()?.textContent?.includes("Changed")));
+    expect(container.textContent).not.toContain("Press Confirm delete");
+    await act(async () => remove());
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+    await act(async () => remove());
+    expect(fetch).toHaveBeenCalledWith("/api/v1/messages/user-1", expect.objectContaining({
+      method: "DELETE", body: JSON.stringify({ attempt: 2 }),
+    }));
+  });
 
   it("keeps the committed reply when completion wins the stop race", async () => {
     await startStreamingReply();
@@ -1036,6 +1155,9 @@ describe("ChatSessionClient streaming composer", () => {
     await act(async () => {
       replyBubble()?.querySelector<HTMLButtonElement>('[data-testid="chat-regenerate"]')?.click();
     });
+    expect(fetch).toHaveBeenCalledWith("/api/v1/messages/assistant-1/regenerate", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ attempt: 1 }),
+    }));
     const readsBeforePoll = sessionReads;
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     await waitUntil(() => sessionReads > readsBeforePoll);
@@ -1138,6 +1260,21 @@ describe("ChatSessionClient streaming composer", () => {
     expect(replyBubble()?.textContent).not.toContain("Old answer");
   });
 
+  it("allows correcting blocked input without offering to run it unchanged", async () => {
+    sessionMessages = [opening, { ...userTurn, status: "blocked" }, { ...streamingReply, status: "blocked" }];
+    await mountSession();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-edit-message"]')!.click());
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="chat-save-edit"]')!;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe("Save");
+    const editor = container.querySelector<HTMLTextAreaElement>('[data-testid="chat-edit-input"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Hello again!");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button.disabled).toBe(false);
+  });
+
   it("edits from the keyboard: focus lands in the box, Escape cancels and Enter saves", async () => {
     sessionMessages = [opening, userTurn, { ...streamingReply, status: "sent", content: "Original answer" }];
     const originalFetch = vi.mocked(fetch).getMockImplementation()!;
@@ -1167,6 +1304,30 @@ describe("ChatSessionClient streaming composer", () => {
     await act(async () => edit()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     await waitUntil(() => patches.length === 1);
     expect(patches[0]).toMatchObject({ content: "hello again", attempt: 1 });
+  });
+
+  it("requires an explicit retry to regenerate from an unchanged editor and keeps that retry's key", async () => {
+    sessionMessages = [opening, userTurn, { ...streamingReply, status: "failed", attempt: 2 }];
+    await mountSession();
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const patches: { key: string | null; body: unknown }[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) !== "/api/v1/messages/user-1" || init?.method !== "PATCH") return originalFetch(input, init);
+      patches.push({ key: new Headers(init.headers).get("idempotency-key"), body: JSON.parse(String(init.body)) });
+      if (patches.length === 1) throw new Error("Lost receipt");
+      sessionMessages = [opening, userTurn, { ...streamingReply, status: "sent", attempt: 3, content: "Retried reply" }];
+      return Response.json({ assistantMessageId: streamingReply.id, attempt: 3, status: "sent" });
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-edit-message"]')!.click());
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="chat-edit-input"]')!;
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(patches).toHaveLength(0);
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid="chat-save-edit"]')!;
+    expect(retry.textContent).toContain("Regenerate reply");
+    await act(async () => retry.click());
+    await act(async () => retry.click());
+    expect(patches).toEqual([{ key: expect.any(String), body: { content: userTurn.content, attempt: 2 } }, patches[0]]);
+    expect(replyBubble()?.textContent).toContain("Retried reply");
   });
 
   it("offers a one-click Continue after a length-limited reply and sends it like any message", async () => {
@@ -1538,6 +1699,95 @@ describe("ChatSessionClient streaming composer", () => {
     await act(async () => currentStream.emit("delta", { attempt: 2, delta: " keeps streaming" }));
     expect(replyBubble()?.textContent).toContain("The current reply keeps streaming");
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/regenerate"))).toHaveLength(0);
+  });
+
+  it("checks an active image promptly while unrelated text continues on the live stream", async () => {
+    await startStreamingReply();
+    const attachment = { id: "image-1", kind: "generated_image", status: "accepted", generationJobId: "job-1" };
+    sessionMessages = [opening, userTurn, { ...streamingReply, attachments: [attachment] }];
+    vi.useFakeTimers();
+    try {
+      const stream = FakeEventSource.instances[0]!;
+      await act(async () => stream.emit("attachments_changed", { attempt: 1 }));
+      const before = sessionReads;
+      sessionMessages = [opening, userTurn, { ...streamingReply, attachments: [{
+        ...attachment, status: "completed", mediaAssetId: "media-1", mediaUrl: "/api/v1/media/media-1/content",
+      }] }];
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      expect(sessionReads).toBe(before + 1);
+      expect(replyBubble()?.querySelector<HTMLImageElement>('[data-testid="chat-image-attachment"]')?.src)
+        .toContain("/api/v1/media/media-1/content");
+      expect(replyBubble()?.textContent).toContain("Once upon");
+      expect(stream.closed).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(4_500));
+      expect(sessionReads).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers a failed quote read before the text heartbeat without reconnecting or writing", async () => {
+    await startStreamingReply();
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    let reads = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === "/api/v1/chat/sessions/session-1" && ++reads === 1) return new Response(null, { status: 503 });
+      return originalFetch(input, init);
+    });
+    sessionMessages = [opening, userTurn, { ...streamingReply, attachments: [{
+      id: "saved-quote", kind: "generated_image", status: "awaiting_confirmation",
+      confirmationKind: "paid_media_quote", costDreamcoins: 5,
+    }] }];
+    vi.mocked(fetch).mockClear();
+    vi.useFakeTimers();
+    try {
+      const stream = FakeEventSource.instances[0]!;
+      await act(async () => stream.emit("attachments_changed", { attempt: 1 }));
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      expect(reads).toBe(2);
+      expect(replyBubble()?.querySelector('[data-testid="chat-media-quote-card"]')?.textContent).toContain("5 DreamCoins");
+      expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+      expect(stream.closed).toBe(false);
+      expect(FakeEventSource.instances).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("schedules one fresh poll after a failed attachment notification overlaps an older heartbeat", async () => {
+    await startStreamingReply();
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    const sessionUrl = "/api/v1/chat/sessions/session-1";
+    sessionMessages = [opening, userTurn, streamingReply];
+    const earlier = await originalFetch(sessionUrl);
+    const poll = Promise.withResolvers<Response>();
+    let reads = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === sessionUrl) {
+        if (++reads === 1) return poll.promise;
+        if (reads === 2) return new Response(null, { status: 503 });
+      }
+      return originalFetch(input, init);
+    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(reads).toBe(1);
+      sessionMessages = [opening, userTurn, { ...streamingReply, attachments: [{
+        id: "saved-quote", kind: "generated_image", status: "awaiting_confirmation",
+        confirmationKind: "paid_media_quote", costDreamcoins: 5,
+      }] }];
+      await act(async () => FakeEventSource.instances[0]!.emit("attachments_changed", { attempt: 1 }));
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(reads).toBe(2);
+      await act(async () => poll.resolve(earlier));
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(reads).toBe(3);
+      expect(replyBubble()?.querySelector('[data-testid="chat-media-quote-card"]')?.textContent).toContain("5 DreamCoins");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refreshes a confirmed attachment during streaming and discards a pre-receipt read", async () => {

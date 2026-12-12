@@ -965,6 +965,27 @@ describe("PreparedTurn budget", () => {
       .toEqual([REQUEST_CHARACTER_MEDIA_TOOL, EDIT_LAST_IMAGE_TOOL]);
   });
 
+  it("budgets only applicable media parameters without removing video constraints from subsequent turns", () => {
+    const source = context();
+    source.policy = { ...source.policy, maxContextChars: 24_000, imageToolEnabled: true,
+      modelProfile: { ...source.policy.modelProfile, supportsTools: true } };
+    source.recentMessages = [{ id: "current", role: "user", content: "Send me a square photo." }];
+    const image = compilePreparedTurn(source, "current");
+    const fields = image.tools[0]!.parameters.properties;
+    expect(fields).toHaveProperty("kind.enum", ["image"]);
+    expect(fields).toHaveProperty("orientation.enum", ["portrait", "landscape", "square"]);
+    source.persona.mediaLibraryKinds = ["video"];
+    const both = compilePreparedTurn(source, "current");
+    source.policy.imageToolEnabled = false;
+    const video = compilePreparedTurn(source, "current");
+    for (const key of ["hasAudio", "minDurationSeconds", "maxDurationSeconds"]) {
+      expect(fields).not.toHaveProperty(key);
+      expect(both.tools[0]!.parameters.properties).toHaveProperty(key);
+      expect(video.tools[0]!.parameters.properties).toHaveProperty(key);
+    }
+    expect(image.budget.usedInputTokens).toBeLessThan(both.budget.usedInputTokens);
+  });
+
   it("uses the same request, resend and edit contract regardless of Character origin", () => {
     const source = context();
     source.imageActionMode = "chat";

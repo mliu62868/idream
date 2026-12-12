@@ -23,8 +23,8 @@ export type ChatLoadState = "loading" | "ready" | "signed-out" | "error";
 const PROACTIVE_POLL_MS = 60_000;
 const RECONCILE_POLL_MS = 1_500;
 const RECONCILE_MAX_BACKOFF_MS = 12_000;
-// SPEC: While the generating reply's stream is live it carries the text; the
-//       authority read is only a heartbeat for attachments and lost terminals.
+// The live stream carries text. Once a media job exists, Main can also deliver
+// its result independently of that stream, so use the active polling cadence.
 const LIVE_STREAM_HEARTBEAT_MS = 10_000;
 
 export function chatReconcilePollDelay(input: { readonly streamHealthy: boolean; readonly failureCount: number }): number {
@@ -124,6 +124,12 @@ export function useChatSessionSync(options: SessionSyncOptions) {
     try {
       const session = await fetchSession(undefined, cursor);
       if (epoch !== conversationEpochRef.current) return;
+      // A focus read can replace the entire visible window during this GET.
+      // Prepending to an unrelated page would silently skip the gap between them.
+      if (!latest.current.messages.some(message => message.turnId === cursor)) {
+        setEarlierState("idle");
+        return;
+      }
       latest.current.onEarlierMessages(session.messages);
       setOlderPage(chatSessionPage(session));
       setEarlierState("idle");
@@ -221,9 +227,10 @@ export function useChatSessionSync(options: SessionSyncOptions) {
     let timer: number | undefined;
     let controller: AbortController | null = null;
     let failureCount = 0;
+    let wakeAfterRead = false;
     const settledPollMs = hasUnconfirmedAttachment ? UNCONFIRMED_GENERATION_POLL_MS : PROACTIVE_POLL_MS;
     const nextDelay = () => reconciling
-      ? chatReconcilePollDelay({ streamHealthy: hasGeneratingReply && delivery.streamHealthy(), failureCount })
+      ? chatReconcilePollDelay({ streamHealthy: !hasActiveAttachment && hasGeneratingReply && delivery.streamHealthy(), failureCount })
       : settledPollMs;
 
     const schedule = (delay: number) => {
@@ -253,7 +260,8 @@ export function useChatSessionSync(options: SessionSyncOptions) {
         }
       } finally {
         controller = null;
-        if (!cancelled) schedule(nextDelay());
+        if (!cancelled) schedule(wakeAfterRead ? 0 : nextDelay());
+        wakeAfterRead = false;
       }
     };
     const onVisibilityChange = () => {
@@ -262,9 +270,13 @@ export function useChatSessionSync(options: SessionSyncOptions) {
       schedule(0);
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
-    // A lost stream asks for the authority read now rather than at the heartbeat.
+    // A poll already in flight may predate the receipt that caused this wake.
     pollWakeRef.current = () => {
-      if (cancelled || controller) return;
+      if (cancelled) return;
+      if (controller) {
+        wakeAfterRead = true;
+        return;
+      }
       if (timer !== undefined) window.clearTimeout(timer);
       schedule(0);
     };

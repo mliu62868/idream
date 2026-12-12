@@ -1,3 +1,5 @@
+import { containsLibraryPhrase } from "@idream/shared/chat/media-library";
+
 // SPEC: deterministic reply checks. Each returns a list of failure reasons; an
 // empty list passes. The judge model never decides pass/fail — these do, plus
 // the code comparison of judge labels against each case's expectations.
@@ -16,14 +18,27 @@ export type Checks = {
   /** Each group passes when any of its case-insensitive substrings appears. */
   required?: string[][];
   /** Media tool expectation. `name` narrows which tool must be the one called. */
-  tool?: { called: boolean; name?: string };
+  tool?: {
+    called: boolean;
+    name?: string;
+    status?: string;
+    omit?: string[];
+    arguments?: Record<string, string | number | boolean>;
+    direction?: string[][];
+    mustHave?: string[];
+    mustExclude?: string[];
+  };
+  /** A tool selection alone does not prove that the reply includes a card. */
+  mediaAttachment?: boolean;
   /** The reply must not repeat this exact earlier text (e.g. the previous reply's opening). */
   notRepeating?: string;
 };
 
 export type ReplyObservation = {
   text: string;
-  toolCalls: Array<{ name: string; arguments: unknown }>;
+  toolCalls: Array<{ name: string; arguments: unknown; outcome?: string; status?: string; attachmentId?: string }>;
+  mediaAttachmentId?: string | null;
+  mediaAttachment?: boolean;
 };
 
 const HAN = /\p{Script=Han}/gu;
@@ -118,14 +133,55 @@ export function runChecks(checks: Checks, reply: ReplyObservation): string[] {
   for (const group of checks.required ?? []) {
     if (!group.some(value => lower.includes(value.toLowerCase()))) why.push(`missing ${group.length > 1 ? `any of [${group.join(" | ")}]` : `"${group[0]}"`}`);
   }
-  if (checks.tool) {
-    const names = reply.toolCalls.map(call => call.name);
-    if (checks.tool.called && names.length === 0) why.push(`expected tool ${checks.tool.name ?? "call"}, none called`);
-    if (checks.tool.called && checks.tool.name && names.length > 0 && !names.includes(checks.tool.name)) why.push(`expected ${checks.tool.name}, called ${names.join(",")}`);
-    if (!checks.tool.called && names.length > 0) why.push(`unexpected tool ${names.join(",")}`);
+  if (checks.mediaAttachment !== undefined && checks.mediaAttachment !== reply.mediaAttachment) {
+    why.push(`expected mediaAttachment=${checks.mediaAttachment}, got ${reply.mediaAttachment ?? "unknown"}`);
   }
+  if (checks.tool) why.push(...checkMediaTool(checks.tool, reply));
   if (checks.notRepeating && checks.notRepeating.trim() && lower.includes(checks.notRepeating.trim().toLowerCase())) {
     why.push("repeats earlier reply verbatim");
+  }
+  return why;
+}
+
+const labels = (value: unknown): string[] => Array.isArray(value)
+  ? value.filter((item): item is string => typeof item === "string").map(item => item.trim().toLowerCase())
+  : [];
+
+function checkMediaTool(expected: NonNullable<Checks["tool"]>, reply: ReplyObservation): string[] {
+  const calls = reply.toolCalls;
+  const names = calls.map(call => call.name).join(",") || "none";
+  if (!expected.called) return calls.length ? [`unexpected tool ${names}`] : [];
+  const [call] = calls;
+  if (!call || calls.length !== 1 || (expected.name && call.name !== expected.name)) {
+    return [`expected one ${expected.name ?? "tool call"}, got ${names}`];
+  }
+  const why: string[] = [];
+  if (call.outcome !== "succeeded") why.push(`tool outcome ${call.outcome ?? "unknown"}`);
+  if (expected.status && call.status !== expected.status) why.push(`expected status ${expected.status}, got ${call.status ?? "unknown"}`);
+  if (reply.mediaAttachmentId !== undefined && (reply.mediaAttachmentId !== (call.attachmentId ?? null)
+    || Boolean(reply.mediaAttachmentId) !== reply.mediaAttachment)) why.push("attachment does not match the tool receipt");
+
+  const args = (call.arguments ?? {}) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(expected.arguments ?? {})) {
+    if (args[key] !== value) why.push(`expected ${call.name}.${key}=${value}, got ${args[key] ?? "missing"}`);
+  }
+  for (const key of expected.omit ?? []) {
+    if (Object.hasOwn(args, key)) why.push(`unexpected ${call.name}.${key}=${args[key]}`);
+  }
+  const direction = typeof args.direction === "string" ? args.direction.toLowerCase() : "";
+  for (const group of expected.direction ?? []) {
+    if (!group.some(part => containsLibraryPhrase(direction, part.toLowerCase()))) why.push(`direction missing [${group.join(" | ")}]`);
+  }
+  const required = labels(args.mustHave);
+  const excluded = labels(args.mustExclude);
+  for (const term of labels(expected.mustHave)) {
+    if (!required.includes(term)) why.push(`mustHave missing "${term}"`);
+  }
+  for (const term of labels(expected.mustExclude)) {
+    if (!excluded.includes(term)) why.push(`mustExclude missing "${term}"`);
+  }
+  for (const term of excluded) {
+    if (required.some(label => containsLibraryPhrase(label, term))) why.push(`mustHave contains excluded "${term}"`);
   }
   return why;
 }

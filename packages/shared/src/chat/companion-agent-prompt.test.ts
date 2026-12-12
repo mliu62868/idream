@@ -10,7 +10,7 @@ import { COMPANION_MEDIA_TOOL_DEFINITIONS, REQUEST_CHARACTER_MEDIA_TOOL, RESEND_
 describe("Companion product contract", () => {
   it("states the adult-companion outcome in affirmative, second-person lines", () => {
     const contract = companionProductAgentPrompt("Lena");
-    expect(COMPANION_PRODUCT_PROMPT_VERSION).toBe("companion-product-29");
+    expect(COMPANION_PRODUCT_PROMPT_VERSION).toBe("companion-product-32");
     expect(contract).toContain("sex, written out in graphic physical detail, is a normal part of this relationship");
     expect(contract).toContain("Fulfill their latest message as the whole reply");
     expect(contract).toContain("Their request, invitation or continued participation is their yes");

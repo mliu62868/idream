@@ -125,6 +125,54 @@ describe("pending admission TTL", () => {
     const fetchImpl = vi.fn<typeof fetch>();
     await expect(attemptChatAgentRunAdmission(begun.snapshot!, fetchImpl)).resolves.toMatchObject({ admitted: false });
     expect(fetchImpl).not.toHaveBeenCalled();
+    await expireStalePendingChatTurns();
+    await expect(cancelIntent(begun.snapshot!.turnId)).resolves.not.toBeNull();
+  });
+
+  it("admits an independent Turn without waiting for a stalled acknowledgement", async () => {
+    const slow = (await send(await fixture())).snapshot!;
+    const fast = (await send(await fixture())).snapshot!;
+    await prisma.chatTurn.update({ where: { id: slow.turnId }, data: { admissionNextRunAt: new Date(0) } });
+    await prisma.chatTurn.update({ where: { id: fast.turnId }, data: { admissionNextRunAt: new Date(1) } });
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const started: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const { turnId, attempt } = JSON.parse(String(init?.body));
+      started.push(turnId);
+      if (turnId === slow.turnId) await hold;
+      return Response.json({ ok: true, turnId, attempt, duplicate: false, terminal: false,
+        deadlineAt: new Date(Date.now() + 60_000).toISOString() });
+    });
+    const pass = dispatchPendingChatAgentRuns(2);
+    try {
+      await vi.waitFor(async () => {
+        expect(started).toContain(slow.turnId);
+        expect(await prisma.chatTurn.findUnique({ where: { id: fast.turnId } }))
+          .toMatchObject({ assistantStatus: "generating" });
+      });
+    } finally {
+      release();
+      await pass;
+    }
+    expect(started.sort()).toEqual([slow.turnId, fast.turnId].sort());
+    expect(await pass).toEqual({ admitted: 2, pending: 0, expired: 0 });
+  });
+
+  it("never dispatches a well-formed snapshot with a different owner", async () => {
+    const f = await fixture();
+    const other = await fixture();
+    const begun = await send(f);
+    const turnId = begun.snapshot!.turnId;
+    await prisma.chatTurn.update({ where: { id: turnId }, data: {
+      executionSnapshot: { ...begun.snapshot!, userId: other.userId },
+      admissionNextRunAt: new Date(0),
+    } });
+    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
+    await dispatchPendingChatAgentRuns(1);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await prisma.chatTurn.findUnique({ where: { id: turnId } }))
+      .toMatchObject({ assistantStatus: "pending", admissionLastError: { kind: "snapshot_invalid" } });
   });
 
   it("stops retrying a permanently invalid snapshot after a bounded number of passes", async () => {
@@ -136,12 +184,17 @@ describe("pending admission TTL", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("unavailable", { status: 503 }));
     for (let pass = 0; pass < 3; pass += 1) {
       await prisma.chatTurn.update({ where: { id: turnId }, data: { admissionNextRunAt: new Date(Date.now() - 1_000) } });
-      await dispatchPendingChatAgentRuns(200);
+      const result = await dispatchPendingChatAgentRuns(200);
+      if (pass === 2) expect(result.expired).toBeGreaterThanOrEqual(1);
     }
     await expect(prisma.chatTurn.findUniqueOrThrow({ where: { id: turnId } })).resolves.toMatchObject({
       assistantStatus: "failed",
       terminalEvidence: { failureCode: "admission_expired", reason: "snapshot_invalid" },
     });
+    const session = await getChatSession(f.userId, f.sessionId);
+    const failed = session.messages.find(message => message.id === begun.assistant.id);
+    expect(failed).toMatchObject({ status: "failed", failureCode: "snapshot_invalid" });
+    expect(failed).not.toHaveProperty("terminalEvidence");
     await expect(cancelIntent(turnId)).resolves.not.toBeNull();
   });
 

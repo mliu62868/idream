@@ -60,8 +60,11 @@ import { COMPANION_MEDIA_REQUEST_GUIDANCE, COMPANION_MEDIA_RESEND_GUIDANCE, REQU
  * which outranked every guarded, cold or controlling Soul; a Soul that makes
  * the Character a narrator or game master narrates in second person and
  * voices the story's characters instead of speaking as one person.
+ * v32: an optional status language lets Chat show a confirmed lookup result
+ * while the model checks for remaining conditional text requests. Language
+ * cues cover narration too and yield to the user’s explicit choice.
  */
-export const COMPANION_PRODUCT_PROMPT_VERSION = "companion-product-29" as const;
+export const COMPANION_PRODUCT_PROMPT_VERSION = "companion-product-32" as const;
 
 export function companionProductAgentPrompt(characterName: string): string {
   const name = characterName.trim() || "the Character";

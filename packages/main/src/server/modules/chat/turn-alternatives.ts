@@ -11,7 +11,7 @@ import { Errors } from "@/server/lib/errors";
 import { retireCompanionMemoryAttempt, scheduleCompanionMemoryProjection } from "./companion-memory-authority";
 import { appendChatExchangeCorrected } from "./exchange-metrics";
 import { attachmentAttempt } from "./turn-scope";
-import { ACTIVE_ASSISTANT_STATES, jsonRecord, toJson } from "./turn-ledger-support";
+import { ACTIVE_ASSISTANT_STATES, jsonRecord, nextReplyAttempt, toJson } from "./turn-ledger-support";
 
 /** Versions the user can switch between, including the current reply. */
 export const MAX_REPLY_VERSIONS = 10;
@@ -80,14 +80,8 @@ export async function selectLockedReplyVersion(tx: Prisma.TransactionClient, inp
   characterId: string;
   turn: ChatTurn;
   ordinal: number;
-  expectedAttempt: number;
 }): Promise<ChatTurn> {
-  const { userId, characterId, turn, ordinal, expectedAttempt } = input;
-  if (turn.attempt !== expectedAttempt) {
-    throw Errors.versionConflict("This reply changed. Refresh to see its current versions.", {
-      reason: "version_mismatch", attempt: turn.attempt,
-    });
-  }
+  const { userId, characterId, turn, ordinal } = input;
   if (turn.userStatus !== "sent") throw Errors.conflict("A blocked message has no reply versions");
   if (ACTIVE_ASSISTANT_STATES.includes(turn.assistantStatus)) {
     throw Errors.conflict("A reply is already generating", { reason: "reply_in_progress" });
@@ -101,12 +95,15 @@ export async function selectLockedReplyVersion(tx: Prisma.TransactionClient, inp
   // Whatever memory may hold of the outgoing reply is retired exactly as a
   // regenerate would retire it (rebuild only when it could have been projected).
   const memory = await retireCompanionMemoryAttempt(tx, { userId, characterId, turn, scope: "attempt" });
+  // A swap needs no extra slot. Free the selected slot before enforcing
+  // the history limit, or a full history would evict its oldest reply.
+  await tx.chatTurnAlternative.delete({ where: { turnId_ordinal: { turnId: turn.id, ordinal } } });
   await preserveReplyVersion(tx, turn);
   const now = new Date();
   const selected = await tx.chatTurn.update({
     where: { id: turn.id },
     data: {
-      attempt: { increment: 1 },
+      ...nextReplyAttempt(now),
       assistantContent: version.assistantContent,
       assistantStatus: "sent",
       model: version.model,
@@ -122,16 +119,8 @@ export async function selectLockedReplyVersion(tx: Prisma.TransactionClient, inp
       // Every version of this Turn advanced the same Scene anchor by one.
       sceneVersion: version.sceneVersion,
       scene: version.scene === null ? Prisma.JsonNull : toJson(version.scene),
-      attemptStartedAt: now,
-      admissionAttempts: 0,
-      admissionLeaseToken: null,
-      admissionLeaseUntil: null,
-      admissionLastError: Prisma.JsonNull,
-      admittedAt: null,
-      executionDeadlineAt: null,
     },
   });
-  await tx.chatTurnAlternative.delete({ where: { turnId_ordinal: { turnId: turn.id, ordinal } } });
   // The exchange's counted reply is now the adopted version, not the latest completion.
   await appendChatExchangeCorrected(tx, turn, {
     userId, correctionType: "selected", correctionRevision: selected.attempt, selectedAssistantMessageId: turn.assistantMessageId,

@@ -2,11 +2,30 @@ import { z } from "zod";
 import type { ChatToolDefinition } from "./openai-compatible-model";
 import { EDIT_LAST_IMAGE_TOOL, EDIT_LAST_IMAGE_TOOL_DEFINITION } from "./image-action";
 
+export const MEDIA_STATUS_LANGUAGES = ["en", "zh", "zh-Hant", "ja", "ko", "ru", "ar", "hi", "th", "es", "fr", "de", "pt"] as const;
 export const REQUEST_CHARACTER_MEDIA_TOOL = "request_character_media" as const;
 export const RESEND_SESSION_MEDIA_TOOL = "resend_session_media" as const;
 export const companionMediaToolNameSchema = z.enum([REQUEST_CHARACTER_MEDIA_TOOL, RESEND_SESSION_MEDIA_TOOL, EDIT_LAST_IMAGE_TOOL]);
 // Main-side lockless read-only fulfillment routing budget before falling back to live Gen.
 export const CHAT_MEDIA_FULFILLMENT_ROUTE_BUDGET_MS = 1_500;
+
+const wordBoundaries = new Intl.Segmenter("und", { granularity: "word" });
+
+// A partial word (e.g. "hat" in "that") is not evidence. Unicode word
+// boundaries also work for descriptions written without spaces.
+export function containsLibraryPhrase(observation: string, phrase: string): boolean {
+  if (!phrase) return false;
+  if (observation === phrase) return true;
+  let start = observation.indexOf(phrase);
+  if (start < 0) return false;
+  const words = wordBoundaries.segment(observation);
+  while (start >= 0) {
+    const end = start + phrase.length;
+    if (words.containing(start)?.index === start && (end === observation.length || words.containing(end)?.index === end)) return true;
+    start = observation.indexOf(phrase, start + 1);
+  }
+  return false;
+}
 
 const fact = z.string().trim().min(1).max(160);
 const mediaId = z.string().trim().min(1).max(160);
@@ -116,23 +135,24 @@ export type ResendSessionMediaResult = z.infer<typeof resendSessionMediaResultSc
 export const COMPANION_MEDIA_TOOL_DEFINITIONS: readonly ChatToolDefinition[] = [
   {
     name: REQUEST_CHARACTER_MEDIA_TOOL,
-    description: "Request delivery or check availability for a photo or video. Preserve every explicit outfit, setting, pose, prop, and exclusion.",
+    description: "Request delivery or check availability. Include independentTextRequest.",
     parameters: {
       type: "object",
       properties: {
         kind: { type: "string", enum: ["image", "video"] },
-        direction: { type: "string", description: "Requested details in English. Resolve references from the conversation. New images include scene, framing, lighting, pose, clothing and exclusions. Main adds the stable Character appearance." },
-        subject: { type: "string", enum: ["companion", "scene"], description: "Use 'companion' when the Character appears, or 'scene' for a scenery/object photo without the Character." },
-        requestedNudity: { type: "string", enum: ["unspecified", "none", "partial", "full"], description: "Wardrobe level explicitly requested: fully clothed (none), revealing/lingerie/swimwear (partial), fully nude (full), or unspecified." },
-        mustHave: { type: "array", items: { type: "string" }, description: "Concise required visible details explicitly requested by the user." },
-        mustExclude: { type: "array", items: { type: "string" }, description: "Concise items or details the user explicitly asked to exclude (e.g., glasses, hat)." },
-        mode: { type: "string", enum: ["auto", "force_new", "existing_only", "availability"], description: "Delivery (auto), existing delivery (existing_only), new creation (force_new), or check only (availability)." },
-        orientation: { type: "string", enum: ["portrait", "landscape", "square"], description: "Explicit frame or aspect ratio only. Omit for unspecified framing." },
-        minDurationSeconds: { type: "number", description: "Explicit numeric lower bound for video only." },
-        maxDurationSeconds: { type: "number", description: "Explicit numeric upper bound for video only. Keep qualitative length in direction." },
+        direction: { type: "string", description: "Compact English visual phrases. Resolve references from the conversation. New images include scene, framing, lighting, pose, clothing and exclusions. Main adds the stable Character appearance." },
+        subject: { type: "string", enum: ["companion", "scene"], description: "companion if the Character appears, else scene." },
+        requestedNudity: { type: "string", enum: ["unspecified", "none", "partial", "full"], description: "Explicit only. Clothed=none, revealing/lingerie/swimwear=partial, nude=full." },
+        mustHave: { type: "array", items: { type: "string" }, description: "Required visible details. Positive English labels." },
+        mustExclude: { type: "array", items: { type: "string" }, description: "Explicit exclusions. 'without glasses' → ['glasses']." },
+        mode: { type: "string", enum: ["auto", "force_new", "existing_only", "availability"] },
+        statusLanguage: { type: "string", description: `Requested or user language for lookups (${MEDIA_STATUS_LANGUAGES.join("/")}).` },
+        orientation: { type: "string", enum: ["portrait", "landscape", "square"], description: "Only explicit shape/aspect ratio. Selfie implies none." },
+        minDurationSeconds: { type: "number", description: "Video minimum in seconds." },
+        maxDurationSeconds: { type: "number", description: "Video maximum in seconds. Keep qualitative length in direction." },
         hasAudio: { type: "boolean", description: "Explicit video audio-track requirement. A track cannot prove a specific sound or speech." },
-        independentTextRequest: { type: "boolean", description: "Set false only when the entire user message is solely this media request with no separate question, story, or writing task; set true otherwise." },
-        independentTextExcerpts: { type: "array", items: { type: "string" }, description: "Each separate text request in the user's message, copied verbatim in order. Omit if none." },
+        independentTextRequest: { type: "boolean", description: "True for separate questions or writing. Otherwise false." },
+        independentTextExcerpts: { type: "array", items: { type: "string" }, description: "Separate requests verbatim, in order." },
       },
       required: ["kind", "direction", "subject"],
       additionalProperties: false,
@@ -140,13 +160,13 @@ export const COMPANION_MEDIA_TOOL_DEFINITIONS: readonly ChatToolDefinition[] = [
   },
   {
     name: RESEND_SESSION_MEDIA_TOOL,
-    description: "Instantly resend a previously delivered photo or video from this chat session for free using its exact mediaAssetId.",
+    description: "Resend a previous photo or video from this chat for free. Include independentTextRequest.",
     parameters: {
       type: "object",
       properties: {
         previousMediaAssetId: { type: "string", description: "Exact mediaAssetId from recentMedia in this session." },
-        independentTextRequest: { type: "boolean", description: "Set false only when the entire user message is solely this resend request with no separate question, story, or writing task; set true otherwise." },
-        independentTextExcerpts: { type: "array", items: { type: "string" }, description: "Each separate text request in the user's message, copied verbatim in order. Omit if none." },
+        independentTextRequest: { type: "boolean", description: "False for resend alone. True for any separate question, story or writing task." },
+        independentTextExcerpts: { type: "array", items: { type: "string" }, description: "Separate requests verbatim, in order." },
       },
       required: ["previousMediaAssetId"],
       additionalProperties: false,
@@ -158,8 +178,10 @@ export const COMPANION_MEDIA_TOOL_DEFINITIONS: readonly ChatToolDefinition[] = [
 export const COMPANION_MEDIA_REQUEST_GUIDANCE = [
   "Character photo and video requests:",
   "- For a current request to receive one photo or video, call request_character_media once. Resolve confirmations against a specific offer. Keep every explicit visual and technical condition. Current details override older photos and Soul defaults.",
-  "- 'Send me your existing photo' and 'Send a clip if you have it' use existing_only. Use availability for a check without delivery. Use auto for ordinary delivery and force_new if they explicitly ask for new creation.",
-  "- Preserve explicit framing, duration and audio. Omit unspecified filters.",
+  "- Use auto for ordinary delivery, even detailed scenes. Use force_new if they explicitly ask for new creation. 'Send me your existing photo' and 'Send a clip if you have it' use existing_only. Use availability for a check without delivery. Include statusLanguage for both lookup modes.",
+  "- Write one compact shot description. Preserve explicit framing, duration and audio. Omit unspecified filters. Never infer orientation from subject or composition.",
+  "- Only user requirements go in mustHave (visible) or mustExclude (absent). Never put the same item in both. Keep creative details in direction alone.",
+  "- Set independentTextRequest=false for media alone. For separate questions or writing, copy each request verbatim into independentTextExcerpts.",
   "- For awaiting_confirmation, the user must approve the shown price before any charge. accepted means preparation has started. completed means delivered. Continue only independently requested text. Never invent a delivery, a visual fact, or a payment.",
 ].join("\n");
 

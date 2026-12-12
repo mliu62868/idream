@@ -85,10 +85,12 @@ describe("send hot path", () => {
 });
 
 describe("inline admission circuit", () => {
-  it("stops waiting on a hung Chat after repeated timeouts while the dispatcher still admits", async () => {
+  it.each(["headers", "body"])("stops waiting after repeated %s timeouts while the dispatcher still admits", async phase => {
     const f = await fixture();
     const timeout = vi.fn<(...args: Parameters<typeof fetch>) => Promise<Response>>(async () => {
-      throw new DOMException("The operation timed out.", "TimeoutError");
+      const error = new DOMException("The operation timed out.", "TimeoutError");
+      if (phase === "headers") throw error;
+      return new Response(new ReadableStream({ start(controller) { controller.error(error); } }));
     });
     for (let index = 0; index < 3; index += 1) {
       const begun = await send(f);

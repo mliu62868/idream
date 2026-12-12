@@ -119,17 +119,15 @@ export function createSseResponse(
         }
         for (const [, entries] of res) {
           for (const row of entries) {
+            cursor = row[0];
             const stored = parseRow(row);
-            for (const s of stored) {
-              cursor = s.id;
-              // A regenerated reply reuses the durable assistant message and
-              // Redis stream. Older terminal events must advance the cursor,
-              // but must not close the new attempt's SSE connection.
-              if (!streamEventMatchesAttempt(s.event, expectedAttempt)) continue;
-              controller.enqueue(encoder.encode(formatSse(s)));
-              if (s.event.type === "done" || s.event.type === "error") {
-                closed = true;
-              }
+            // Regenerations share a stream. Skip older attempts, but never
+            // publish rows after our terminal even within the same batch.
+            if (!stored || !streamEventMatchesAttempt(stored.event, expectedAttempt)) continue;
+            controller.enqueue(encoder.encode(formatSse(stored)));
+            if (stored.event.type === "done" || stored.event.type === "error") {
+              closed = true;
+              return;
             }
           }
         }
@@ -176,12 +174,12 @@ export function streamEventMatchesAttempt(
   return expectedAttempt === undefined || event.attempt === expectedAttempt;
 }
 
-function parseRow(row: [string, string[]]): StoredStreamEvent[] {
+function parseRow(row: [string, string[]]): StoredStreamEvent | null {
   const [id, fields] = row;
   const idx = fields.findIndex((f) => f === "data");
   const data = idx >= 0 ? fields[idx + 1] : undefined;
-  if (!data) return [];
-  return [{ id, event: chatStreamEventSchema.parse(JSON.parse(data) as unknown) }];
+  if (!data) return null;
+  return { id, event: chatStreamEventSchema.parse(JSON.parse(data) as unknown) };
 }
 
 function formatSse(stored: StoredStreamEvent): string {

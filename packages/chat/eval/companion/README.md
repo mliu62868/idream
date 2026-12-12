@@ -25,7 +25,7 @@ igrep CLI 不可用时，执行器自动回退为 `direct-adapter`：把编译�
 | recall | 召回历史中出现过的事实 |
 | correction | 用户纠正后使用更正后的事实 |
 | continuity | 故事时间、地点、已保存的 Scene 和未完成的线索 |
-| media | 该调或不该调媒体工具；没有工具时不得承诺发图 |
+| media | 工具选择、附件回执、画面要求、必需与排除项、视频参数、只查不发及无工具时禁止承诺发图 |
 | continue | "continue/继续"时接着往下写，不重复上文 |
 | multi | 一条消息里的多个请求全部回应，包括媒体加文字 |
 | scene | `scene-light` 资格验证（见下） |
@@ -56,14 +56,27 @@ bun eval/companion/run.ts --reply-cues off          # cue A/B 的 off 组
 bun eval/companion/run.ts --rescore path/results.jsonl  # 用当前确定性检查和已存的 judge 标签重算，不调用模型
 ```
 
-`--rescore` 会在输入文件旁写出 `rescored-summary.json`，其中列出判定发生变化的用例。原始结果文件不会被改动。
+`--rescore` 会在输入文件旁写出 `rescored-summary.json`，其中列出判定发生变化的用例。原始结果文件不会被改动。重评分只处理选中的对话记录，缺少已提交回复的记录（含 `--dry-run`）不能通过。没有匹配的对话记录时返回退出码 2。
+
+媒体用例要求恰好一次预期调用或完全不调用。检查包括实参、应省略的字段、画面短语的完整词界、回执状态以及回执和终态的附件 ID。重评分时缺失用例指定的证据算失败。旧记录可能因缺少回执状态而无法证明成功。
+
+`libraryKinds` 为每个列出的类型提供一个可匹配的角色库存样本。只查可用性不发卡片，仅发已有素材在未命中时不回落生成，命中时按授权返回报价或接纳回执。`media-12` 和 `media-13` 使用同一条带条件的用户消息，分别核对未命中时执行后续任务、命中时只报告库存。此处模拟 Main 回执，真实库存检索、生成、扣费和交付需要独立验证。
 
 参数说明：
 
 - 目标模型和 judge 默认都用 `CHAT_MODEL_*`。可用 `--base-url/--model/--api-key` 覆盖目标模型，用 `--judge-url/--judge-model/--judge-key` 覆盖 judge。
-- `--min-pass` 默认 0.8，通过率低于它时以退出码 1 结束；fixture 或配置错误退出码为 2。
+- `--min-pass` 默认 0.8。对话评测和重评分的通过率低于门槛时返回退出码 1。参数错误返回 2。`--dry-run` 单独运行时只检查用例能否编译。
 - `--out` 指定 JSONL 结果路径，默认是 `<repo>/.scratch/companion-eval/<时间>-<model>/results.jsonl`。同目录下还会写出 `summary.json` 和 `report.md`。
 - 每行结果都带 `sourceRevision`（来自 `bun run source:revision`）、目标 provider/model、judge model、`productPromptVersion`、composition digest、igrep 版本、`replyCues`，以及该用例的标签、回复、工具调用、每次物理请求的 purpose/耗时/用量、首字耗时和总耗时。
+
+### 如何读延迟
+
+- 每次物理请求的 `startMs` 是从启动本轮执行到发起请求的偏移量。`headersMs`、`firstTokenMs`、`firstTextMs` 和 `ms` 均从该次请求发出时算起，依次表示客户端收到 HTTP 响应头、首次模型进展（含推理或工具，忽略仅含角色的空帧）、首次非空白正文和请求结束。未收到响应头的连接失败记为 `headersMs: null`，已收到 HTTP 错误响应的调用保留响应头耗时。
+- `summary.json` 的 `companion.requestsByPurpose` 按用途统计物理请求次数，重试独立计数。每个请求先计算响应头至首次模型进展的 `headersToFirstTokenMs`、首次进展至结束的 `afterFirstTokenMs`，再分别与 `headersMs`、`firstTokenMs`、`totalMs`（该请求的 `ms`）一起汇总。客户端观测包含网络、服务端处理与流读取，无法单独测出服务商内部排队时间。
+- 每轮的 `outsideRequestsMs` 从本轮 `totalMs` 扣除已观测到的物理请求时间区间，重叠只计一次。它包括请求前准备、工具执行、重试等待和收尾等耗时。没有物理请求记录时为 `null`。
+- 所有延迟的 p50、p90 按从小到大排列的有效观测值，在从零起算的 `(n - 1) × p` 位置线性插值，偶数样本的 p50 取中间两项的平均值。各项单独记录有效样本数 `count`，保留实测的 0 毫秒，缺失时不参与统计。无有效样本时分位数和最大值为 `null`，报告显示 `-`。
+- 每轮的 `firstTextMs` 以引擎发出的首段非空白文字为准，遇到撤回就重新计时。`firstAttachmentMs` 记录首个有明确结果和附件 ID 的工具回执。`firstResponseMs` 取两者中较早的一项，覆盖只返回报价卡的轮次。三项都从本轮执行开始算起，缺失为 `null`，汇总同时给出有效样本数。
+- 这些数据来自引擎和模拟 Main 回执，未包含请求前的上下文编译、Redis、SSE 或浏览器渲染。直接调用模型的 `direct-adapter` 模式不会产生引擎首段指标。
 
 ### reply cue A/B
 

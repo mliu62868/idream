@@ -231,7 +231,7 @@ export function describeUserLanguage(userText: string): string {
     [/\p{Script=Thai}/u, "Thai"],
   ];
   const language = scripts.find(([pattern]) => pattern.test(userText))?.[1];
-  return language ? `They are writing in ${language}; answer in ${language}.` : "";
+  return language ? `They are writing in ${language}. Unless they ask otherwise, answer in ${language} throughout, including actions and narration.` : "";
 }
 
 const MULTIPLE_REQUESTS_CONSTRAINT = "Answer each independent request in order. Apply its own language, length and formatting instructions to that part of the reply.";

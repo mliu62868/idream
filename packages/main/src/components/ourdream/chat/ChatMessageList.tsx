@@ -3,6 +3,7 @@
 import { Loader2 } from "lucide-react";
 import type { RefObject } from "react";
 import type { RuntimeChatMessage as ChatMessage, RuntimeChatSession as ChatSession } from "@/lib/public-api-contracts";
+import { chatReplyForMessage } from "../chat-reply-delivery";
 import {
   canRegenerateChatMessage,
   isImmutableOpeningMessage,
@@ -65,6 +66,8 @@ export function ChatMessageList({
   endRef,
   earlier,
 }: ChatMessageListProps) {
+  const canRevise = !readOnly && latestUserMessageId != null
+    && chatReplyForMessage(messages, latestUserMessageId)?.failureCode !== "snapshot_invalid";
   return (
     <div ref={listRef} className="mt-6 flex min-h-[55vh] flex-1 flex-col gap-3 rounded-[20px] border border-white/10 bg-[rgb(18,18,18)] p-4">
       {earlier?.available ? (
@@ -105,7 +108,7 @@ export function ChatMessageList({
             key={message.id}
             message={message}
             groupMode={Boolean(group)}
-            canEdit={!readOnly && isUser && message.id === latestUserMessageId && !latestReplyInProgress}
+            canEdit={canRevise && isUser && message.id === latestUserMessageId && !latestReplyInProgress}
             canRegenerate={!readOnly && !immutableOpening && message.replyToMessageId === latestUserMessageId
               && canRegenerateChatMessage(message, hasGeneratingReply)}
             canDelete={canDelete}

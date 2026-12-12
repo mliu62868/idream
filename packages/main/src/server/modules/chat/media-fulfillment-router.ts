@@ -3,6 +3,7 @@ import {
   CHAT_MEDIA_FULFILLMENT_ROUTE_BUDGET_MS,
   REQUEST_CHARACTER_MEDIA_TOOL,
   RESEND_SESSION_MEDIA_TOOL,
+  containsLibraryPhrase,
   requestCharacterMediaArgsSchema,
   resendSessionMediaArgsSchema,
   type RequestCharacterMediaArgs,
@@ -106,17 +107,18 @@ export function passesPaidCuratedGateA(
       return false;
     }
   }
-  if (args.mustExclude.length > 0) {
-    const absentSet = new Set(entry.absentFacts.map(normalizeLibraryFact));
+  if (args.mustExclude.length || args.mustHave.length) {
+    const absent = entry.absentFacts.map(normalizeLibraryFact);
     for (const excluded of args.mustExclude) {
-      if (!absentSet.has(normalizeLibraryFact(excluded))) return false;
+      if (!absent.includes(normalizeLibraryFact(excluded))) return false;
     }
-  }
-  if (args.mustHave.length > 0) {
-    const haystack = normalizeLibraryFact([entry.description, ...entry.facts].join(" "));
+    if (!args.mustHave.length) return true;
+    const observations = [entry.description, ...entry.facts].map(normalizeLibraryFact);
     for (const required of args.mustHave) {
       const needle = normalizeLibraryFact(required);
-      if (needle && !haystack.includes(needle)) return false;
+      // Absence of a hat rules out a red hat. The converse is not true.
+      if (absent.some(term => containsLibraryPhrase(needle, term))) return false;
+      if (!observations.some(item => containsLibraryPhrase(item, needle))) return false;
     }
   }
   return true;

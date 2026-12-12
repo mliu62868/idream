@@ -7,6 +7,20 @@ export const BLOCKED_NOTICE = "I can’t help with that request.";
 /** A reply that still occupies its conversation (and the user's concurrency slot). */
 export const ACTIVE_ASSISTANT_STATES: string[] = ["pending", "generating"];
 
+/** No new revision inherits an execution lease, deadline or admission ACK. */
+export function nextReplyAttempt(now: Date) {
+  return {
+    attempt: { increment: 1 },
+    attemptStartedAt: now,
+    admissionAttempts: 0,
+    admissionLeaseToken: null,
+    admissionLeaseUntil: null,
+    admissionLastError: Prisma.JsonNull,
+    admittedAt: null,
+    executionDeadlineAt: null,
+  };
+}
+
 export function attachmentCost(metadata: Prisma.JsonValue): number | null {
   const value = jsonRecord(metadata).costDreamcoins;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;

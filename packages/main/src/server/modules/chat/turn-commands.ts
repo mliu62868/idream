@@ -1,6 +1,6 @@
 // User Turn commands: send, regenerate, edit, delete.
 import { randomUUID } from "node:crypto";
-import { CHAT_SEND_PROTOCOL_VERSION, chatExecutionSnapshotSchema } from "@idream/shared/contracts";
+import { CHAT_SEND_PROTOCOL_VERSION } from "@idream/shared/contracts";
 import { Prisma, type ChatTurn, type RecentChat } from "@prisma/client";
 import { prisma } from "@/server/lib/db";
 import { Errors } from "@/server/lib/errors";
@@ -9,13 +9,13 @@ import { hasPendingCompanionMemoryMutation, retireCompanionMemoryAttempt } from 
 import { lockChatScope } from "./turn-scope";
 import { transitionToolEffectAttachment } from "./tool-effect-attachment";
 import { frozenChatImageEditSource } from "./chat-media-history";
-import { ACTIVE_ASSISTANT_STATES, BLOCKED_NOTICE, jsonRecord, requiredText, sha256, streamUrl, toJson } from "./turn-ledger-support";
+import { ACTIVE_ASSISTANT_STATES, BLOCKED_NOTICE, jsonRecord, nextReplyAttempt, requiredText, sha256, streamUrl, toJson } from "./turn-ledger-support";
 import { assertUserReplyCapacity, reserveChatTurnUsage, reserveRevisedChatTurn } from "./turn-usage";
 import { appendChatExchangeCorrected } from "./exchange-metrics";
 import { assertChatSessionServingAuthority, repinOwnerSessionToServingRelease, requireActiveSession } from "./chat-session-authority";
 import { type BegunChatTurn, begunResult } from "./chat-read-model";
 import { rebindDurableTurnMedia, redactChatImageSourceText, refundPendingDelayedAttachments } from "./turn-media-rebind";
-import { frozenExecutionSnapshot } from "./execution-snapshot";
+import { frozenExecutionSnapshot, InvalidExecutionSnapshotError, readFrozenExecutionSnapshot } from "./execution-snapshot";
 import { discardReplyVersions, preserveReplyVersion, selectLockedReplyVersion } from "./turn-alternatives";
 import type { ChatEntitlements } from "./chat-authority-snapshot";
 
@@ -45,7 +45,9 @@ export async function beginChatTurn(input: {
   // A replayed key (or a conflicting reuse of one) is answered from its receipt
   // and needs no new moderation decision, so no orphan audit event is written.
   // The locked re-read below stays authoritative.
-  const priorReceipt = await findSendReceipt(prisma, session, idempotencyKey);
+  const priorReceipt = await prisma.chatTurn.findFirst({
+    where: sendReceiptWhere(session, idempotencyKey), select: { id: true },
+  });
   const moderation = priorReceipt ? null : await moderateText("chat_turn", turnId, content, "input");
   const blocked = moderation?.status === "blocked";
 
@@ -66,7 +68,7 @@ export async function beginChatTurn(input: {
         callId: input.voiceCall.id, status: { in: ["transcribing", "linked"] } } });
       if (!call || !utterance) throw Errors.gone("Call stopped before this spoken turn could be accepted");
     }
-    const duplicate = await findSendReceipt(tx, lockedSession, idempotencyKey);
+    const duplicate = await tx.chatTurn.findFirst({ where: sendReceiptWhere(lockedSession, idempotencyKey) });
     if (!duplicate && await tx.deletedChatTurnSend.findUnique({
       where: { userId_conversationKey_keyHash: deletedChatTurnSendKey(input.userId, lockedSession, idempotencyKey) },
       select: { keyHash: true },
@@ -171,7 +173,7 @@ export async function beginChatTurn(input: {
       entitlements,
       snapshot: blocked
         ? null
-        : await frozenExecutionSnapshot(tx, turn.id, turn.memoryEnabled && !memoryIsolated),
+        : await frozenExecutionSnapshot(tx, turn.id, turn.memoryEnabled && !memoryIsolated, "new"),
     };
   });
   return {
@@ -185,14 +187,13 @@ export async function beginChatTurn(input: {
   };
 }
 
-function findSendReceipt(
-  db: Prisma.TransactionClient,
+function sendReceiptWhere(
   session: Pick<RecentChat, "sessionId" | "groupId">,
   idempotencyKey: string,
-) {
+): Prisma.ChatTurnWhereInput {
   return session.groupId
-    ? db.chatTurn.findFirst({ where: { groupTurn: { groupId: session.groupId }, idempotencyKey } })
-    : db.chatTurn.findUnique({ where: { sessionId_idempotencyKey: { sessionId: session.sessionId, idempotencyKey } } });
+    ? { groupTurn: { groupId: session.groupId }, idempotencyKey }
+    : { sessionId: session.sessionId, idempotencyKey };
 }
 
 /** The frozen snapshot of a still-pending replayed send; a legacy row without one freezes it now. */
@@ -202,24 +203,18 @@ async function pendingReplaySnapshot(
   characterId: string,
   duplicate: ChatTurn,
 ) {
-  if (duplicate.executionSnapshot) {
-    const persisted = chatExecutionSnapshotSchema.safeParse(duplicate.executionSnapshot);
-    if (!persisted.success) throw new Error("Chat Turn has an invalid frozen execution snapshot");
-    return persisted.data;
-  }
+  if (duplicate.executionSnapshot !== null) return readFrozenExecutionSnapshot(duplicate, userId, characterId);
   // A legacy missing snapshot must not acquire today's settings during recovery.
   const memoryIsolated = await hasPendingCompanionMemoryMutation(tx, userId, characterId);
-  return frozenExecutionSnapshot(tx, duplicate.id, duplicate.memoryEnabled && !memoryIsolated, [], null, null, {
+  return frozenExecutionSnapshot(tx, duplicate.id, duplicate.memoryEnabled && !memoryIsolated, null, {
     preservedImageEditSourceAssetId: null,
   });
 }
 
-export async function regenerateChatTurn(userId: string, messageId: string) {
+export async function regenerateChatTurn(userId: string, messageId: string, expectedAttempt?: number) {
   const turn = await requireTurn(userId, messageId);
   const updated = await prisma.$transaction(async (tx) => {
-    const current = await lockLatestTurn(tx, userId, turn, "revise");
-    // A pending memory rebuild refuses only a revision that needs another one
-    // (see retireCompanionMemoryAttempt).
+    const current = await lockLatestTurn(tx, userId, turn.id, { kind: "regenerate", expectedAttempt: expectedAttempt ?? turn.attempt });
     return regenerateLockedChatTurn(tx, userId, current, turn.session.characterId);
   });
   return {
@@ -231,6 +226,16 @@ export async function regenerateChatTurn(userId: string, messageId: string) {
   };
 }
 
+function revisionSource(turn: ChatTurn, userId: string, characterId: string) {
+  if (turn.executionSnapshot === null) return null;
+  try {
+    return readFrozenExecutionSnapshot(turn, userId, characterId);
+  } catch (error) {
+    if (!(error instanceof InvalidExecutionSnapshotError)) throw error;
+    throw Errors.conflict("This message's original context is unavailable. Send a new message instead.", { reason: "snapshot_invalid" });
+  }
+}
+
 async function regenerateLockedChatTurn(tx: Prisma.TransactionClient, userId: string, turn: ChatTurn, characterId: string) {
   if (turn.userStatus !== "sent") {
     throw Errors.conflict("A blocked user message cannot be regenerated");
@@ -238,20 +243,18 @@ async function regenerateLockedChatTurn(tx: Prisma.TransactionClient, userId: st
   if (ACTIVE_ASSISTANT_STATES.includes(turn.assistantStatus)) {
     throw Errors.conflict("A reply is already generating", { reason: "reply_in_progress" });
   }
+  const originalSnapshot = revisionSource(turn, userId, characterId);
   await reserveRevisedChatTurn(tx, userId, turn);
   const previousAttempt = turn.attempt;
   const memory = await retireCompanionMemoryAttempt(tx, { userId, characterId, turn, scope: "attempt" });
   // The replaced text reply stays selectable as an earlier version.
   await preserveReplyVersion(tx, turn);
-  const originalSnapshot = turn.executionSnapshot ? chatExecutionSnapshotSchema.parse(turn.executionSnapshot) : null;
-  const contextDirectives = originalSnapshot?.contextDirectives ?? [];
-  const experience = originalSnapshot?.experience ?? null;
-  const userPersona = originalSnapshot?.userPersona ?? null;
   const sceneAnchor = await previousCommittedScene(tx, turn);
+  const now = new Date();
   const regenerated = await tx.chatTurn.update({
     where: { id: turn.id },
     data: {
-      attempt: { increment: 1 },
+      ...nextReplyAttempt(now),
       assistantContent: "",
       assistantStatus: "pending",
       model: null,
@@ -262,18 +265,11 @@ async function regenerateLockedChatTurn(tx: Prisma.TransactionClient, userId: st
       executionSnapshot: Prisma.JsonNull,
       sceneVersion: sceneAnchor?.sceneVersion ?? 0,
       scene: sceneAnchor?.scene == null ? Prisma.JsonNull : toJson(sceneAnchor.scene),
-      admissionAttempts: 0,
-      admissionNextRunAt: new Date(Date.now() + INLINE_ADMISSION_HEAD_START_MS),
-      attemptStartedAt: new Date(),
-      admissionLeaseToken: null,
-      admissionLeaseUntil: null,
-      admissionLastError: Prisma.JsonNull,
-      admittedAt: null,
-      executionDeadlineAt: null,
+      admissionNextRunAt: new Date(now.getTime() + INLINE_ADMISSION_HEAD_START_MS),
     },
   });
   const recoveredMediaAction = await rebindDurableTurnMedia(tx, userId, regenerated, previousAttempt);
-  return { turn: regenerated, snapshot: await frozenExecutionSnapshot(tx, regenerated.id, !memory.memoryIsolated, contextDirectives, experience, userPersona, {
+  return { turn: regenerated, snapshot: await frozenExecutionSnapshot(tx, regenerated.id, !memory.memoryIsolated, originalSnapshot, {
     recoveredMediaAction, userMessageRevision: originalSnapshot?.userMessageRevision,
     preservedImageEditSourceAssetId: originalSnapshot ? frozenChatImageEditSource(originalSnapshot) : null,
   }) };
@@ -281,13 +277,12 @@ async function regenerateLockedChatTurn(tx: Prisma.TransactionClient, userId: st
 
 export async function selectChatReplyVersion(userId: string, messageId: string, input: { ordinal: number; expectedAttempt: number }) {
   if (!Number.isSafeInteger(input.ordinal) || input.ordinal <= 0) throw Errors.badRequest("A reply version needs a positive ordinal");
-  if (!Number.isSafeInteger(input.expectedAttempt) || input.expectedAttempt <= 0) throw Errors.badRequest("Selecting a version requires the observed attempt");
   const turn = await requireTurn(userId, messageId);
   if (turn.assistantMessageId !== messageId) throw Errors.badRequest("Only replies have versions");
   const selected = await prisma.$transaction(async (tx) => {
-    const current = await lockLatestTurn(tx, userId, turn, "revise");
+    const current = await lockLatestTurn(tx, userId, turn.id, { kind: "select", expectedAttempt: input.expectedAttempt });
     return selectLockedReplyVersion(tx, {
-      userId, characterId: turn.session.characterId, turn: current, ordinal: input.ordinal, expectedAttempt: input.expectedAttempt,
+      userId, characterId: turn.session.characterId, turn: current, ordinal: input.ordinal,
     });
   });
   return { assistantMessageId: selected.assistantMessageId, attempt: selected.attempt, status: selected.assistantStatus };
@@ -326,7 +321,7 @@ export async function editChatTurn(userId: string, messageId: string, nextConten
     && !(whereReceipt && await prisma.chatTurnEditReceipt.findUnique({ where: whereReceipt, select: { turnId: true } }));
   const moderation = needsModeration ? await moderateText("chat_turn", turn.id, content, "input_edit") : null;
   const updated = await prisma.$transaction(async (tx) => {
-    const current = await lockLatestTurn(tx, userId, turn, "revise");
+    const current = await lockLatestTurn(tx, userId, turn.id, { kind: "edit" });
     const receipt = whereReceipt && await tx.chatTurnEditReceipt.findUnique({ where: whereReceipt });
     if (receipt) {
       if (receipt.requestHash !== requestHash) {
@@ -335,8 +330,8 @@ export async function editChatTurn(userId: string, messageId: string, nextConten
       if (receipt.attempt !== current.attempt) throw staleChatEdit(current.attempt);
       return {
         turn: current,
-        snapshot: current.assistantStatus === "pending" && current.executionSnapshot
-          ? chatExecutionSnapshotSchema.parse(current.executionSnapshot) : null,
+        snapshot: current.assistantStatus === "pending" && current.executionSnapshot !== null
+          ? readFrozenExecutionSnapshot(current, userId, turn.session.characterId) : null,
       };
     }
     if (current.attempt !== turn.attempt || current.attempt !== expectedAttempt) {
@@ -379,6 +374,7 @@ async function replaceLockedChatTurn(tx: Prisma.TransactionClient, input: {
   allowPaidImage: boolean;
 }) {
   const { userId, turn, characterId, content, moderation, allowPaidImage } = input;
+  const originalSnapshot = revisionSource(turn, userId, characterId);
   const blocked = moderation.status === "blocked";
   const now = new Date();
   if (!blocked) await reserveRevisedChatTurn(tx, userId, turn);
@@ -406,16 +402,12 @@ async function replaceLockedChatTurn(tx: Prisma.TransactionClient, input: {
     messageIds: [turn.userMessageId, turn.assistantMessageId],
   });
   const previousAttempt = turn.attempt;
-  const originalSnapshot = turn.executionSnapshot ? chatExecutionSnapshotSchema.parse(turn.executionSnapshot) : null;
-  const contextDirectives = originalSnapshot?.contextDirectives ?? [];
-  const experience = originalSnapshot?.experience ?? null;
-  const userPersona = originalSnapshot?.userPersona ?? null;
   // The replacement reply makes the exchange count again once it is sent.
   await appendChatExchangeCorrected(tx, turn, { userId, correctionType: "edited", correctionRevision: previousAttempt }, now);
   const edited = await tx.chatTurn.update({
     where: { id: turn.id },
     data: {
-      attempt: { increment: 1 },
+      ...nextReplyAttempt(now),
       userContent: content,
       userStatus: blocked ? "blocked" : "sent",
       assistantContent: blocked ? BLOCKED_NOTICE : "",
@@ -431,28 +423,18 @@ async function replaceLockedChatTurn(tx: Prisma.TransactionClient, input: {
       executionSnapshot: Prisma.JsonNull,
       sceneVersion: sceneAnchor?.sceneVersion ?? 0,
       scene: sceneAnchor?.scene == null ? Prisma.JsonNull : toJson(sceneAnchor.scene),
-      admissionAttempts: 0,
       admissionNextRunAt: new Date(now.getTime() + INLINE_ADMISSION_HEAD_START_MS),
-      attemptStartedAt: now,
-      admissionLeaseToken: null,
-      admissionLeaseUntil: null,
-      admissionLastError: Prisma.JsonNull,
-      admittedAt: null,
-      executionDeadlineAt: null,
     },
   });
-  return {
-    turn: edited,
-    snapshot: blocked ? null : await frozenExecutionSnapshot(tx, edited.id, !memory.memoryIsolated, contextDirectives, experience, userPersona, {
-      userMessageRevision: edited.attempt,
-    }),
-  };
+  const snapshot = blocked && !originalSnapshot ? null
+    : await frozenExecutionSnapshot(tx, edited.id, !memory.memoryIsolated, originalSnapshot, { userMessageRevision: edited.attempt });
+  return { turn: edited, snapshot: blocked ? null : snapshot };
 }
 
-export async function deleteChatMessage(userId: string, messageId: string) {
+export async function deleteChatMessage(userId: string, messageId: string, expectedAttempt?: number) {
   const turn = await requireTurn(userId, messageId);
   await prisma.$transaction(async (tx) => {
-    const current = await lockLatestTurn(tx, userId, turn, "delete");
+    const current = await lockLatestTurn(tx, userId, turn.id, { kind: "delete", expectedAttempt: expectedAttempt ?? turn.attempt });
     if (ACTIVE_ASSISTANT_STATES.includes(current.assistantStatus)) {
       throw Errors.conflict("Cancel the active reply before deleting this chat turn", { reason: "reply_in_progress" });
     }
@@ -510,23 +492,29 @@ export async function requireTurn(userId: string, messageId: string) {
       OR: [{ id: messageId }, { userMessageId: messageId }, { assistantMessageId: messageId }],
       session: { userId },
     },
-    include: { session: { select: { characterId: true } } },
+    select: {
+      id: true, attempt: true, userMessageId: true, assistantMessageId: true, userContent: true, assistantStatus: true,
+      session: { select: { characterId: true } },
+    },
   });
   if (!turn) throw Errors.notFound("Chat message not found");
   return turn;
 }
 
-export async function lockLatestTurn(
+async function lockLatestTurn(
   tx: Prisma.TransactionClient,
   userId: string,
-  turn: { id: string; sessionId: string },
-  operation: "revise" | "delete",
+  turnId: string,
+  operation: { kind: "delete" | "regenerate" | "select"; expectedAttempt: number } | { kind: "edit" },
 ) {
+  if (operation.kind !== "edit" && (!Number.isSafeInteger(operation.expectedAttempt) || operation.expectedAttempt < 1)) {
+    throw Errors.badRequest("A positive integer attempt is required");
+  }
   // Archived (and, for delete, deleted) history stays reachable here; the
   // revise-only gates below run under the same full ladder.
-  const scope = await lockChatScope(tx, { userId, at: { turn: turn.id }, allowDeletedSession: true });
+  const scope = await lockChatScope(tx, { userId, at: { turn: turnId }, allowDeletedSession: true });
   const { session, group } = scope;
-  if (operation === "revise") {
+  if (operation.kind !== "delete") {
     // Archived history can be deleted, but admission cannot execute a new
     // attempt there. Reject before replacing its saved reply or memory state.
     if (session.status !== "active" || (group && group.status !== "active")) {
@@ -537,6 +525,13 @@ export async function lockLatestTurn(
     await assertChatSessionServingAuthority(tx, userId, session);
   }
   const current: ChatTurn = scope.turn!;
+  // An edit must first check its receipt: a successful replay refers to the
+  // previous attempt by design. All other changes require the version in hand.
+  if (operation.kind !== "edit" && current.attempt !== operation.expectedAttempt) {
+    throw Errors.versionConflict("This reply changed. Refresh to see its current version.", {
+      reason: "version_mismatch", attempt: current.attempt,
+    });
+  }
   const latest = await tx.chatTurn.findFirst({
     where: session.groupId ? { groupTurn: { groupId: session.groupId } } : { sessionId: session.sessionId },
     orderBy: session.groupId ? { groupTurn: { ordinal: "desc" } } : [{ createdAt: "desc" }, { id: "desc" }],

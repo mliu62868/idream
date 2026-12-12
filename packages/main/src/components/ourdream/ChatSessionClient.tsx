@@ -34,6 +34,7 @@ import { chatGenerationHref } from "@/lib/chat-generation-link";
 import { chatVideoSources, isExplicitChatVideoRequest } from "@/lib/chat-video";
 import { ChatVideoComposer } from "./chat/ChatVideoComposer";
 import {
+  chatReplyForMessage,
   chatStreamMessagesNeedReconciliation,
   useChatReplyDelivery,
 } from "./chat-reply-delivery";
@@ -213,7 +214,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
   const [editingContent, setEditingContent] = useState("");
   const [editingPending, setEditingPending] = useState(false);
   const editIntentRef = useRef<{ content: string; allowPaidImage: boolean; idempotencyKey: string } | null>(null);
-  const [deleteConfirmMessageId, setDeleteConfirmMessageId] = useState<string | null>(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState<{ messageId: string; attempt: number; prompt: string } | null>(null);
   const [receiptOwnerScope, setReceiptOwnerScope] = useState<string | null>(null);
   // The focus re-check clears the scope while it asks; this keeps the last one
   // so a network blip can hand it back instead of hiding pending receipts.
@@ -283,7 +284,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
     onRepliesInvalidated: (messageIds) => voice.invalidate(messageIds),
     onStatus: setStatus,
     onStatusClear: (shown) => setStatus((current) => (current === shown ? null : current)),
-    onStreamUnhealthy: () => sync.wakePoll(),
+    onReconcileNeeded: () => sync.wakePoll(),
   });
   const stoppingReply = delivery.stopping;
   const voiceCall = useVoiceCall({
@@ -304,7 +305,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
     setMessages,
     onStatus: setStatus,
     onInsufficientBalance: () => setUpgradeReason("dreamcoins"),
-    onClearDeleteConfirm: () => setDeleteConfirmMessageId(null),
+    onClearDeleteConfirm: () => setDeleteConfirmation(null),
     onVideoRequested: () => setContent(""),
   });
   const sync = useChatSessionSync({
@@ -637,20 +638,20 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
 
   function reportMessage(messageId: string) {
     setStatus(null);
-    setDeleteConfirmMessageId(null);
+    setDeleteConfirmation(null);
     openReport({ kind: "record", targetType: "chat_message", targetId: messageId });
   }
 
   function beginEdit(messageId: string) {
     const message = messages.find(item => item.id === messageId);
     if (!message) return;
-    const attempt = messages.find(reply => reply.role === "assistant" && reply.replyToMessageId === message.id)?.attempt;
+    const attempt = chatReplyForMessage(messages, messageId)?.attempt;
     if (typeof attempt !== "number") {
       setStatus("Reload this chat before editing the message.");
       return;
     }
     setStatus(null);
-    setDeleteConfirmMessageId(null);
+    setDeleteConfirmation(null);
     editIntentRef.current = null;
     setEditingTarget({ messageId: message.id, attempt, originalContent: message.content });
     setEditingContent(message.content);
@@ -670,7 +671,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
       ? previous : { content: next, allowPaidImage, idempotencyKey: crypto.randomUUID() };
     editIntentRef.current = intent;
     setStatus(null);
-    setDeleteConfirmMessageId(null);
+    setDeleteConfirmation(null);
     setUpgradeReason(null);
     setEditingPending(true);
     stopVoice();
@@ -720,7 +721,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
     resumeGenerationReceipts(session.ownerScope);
     setReceiptOwnerScope(session.ownerScope);
     sync.notePage(session);
-    setDeleteConfirmMessageId(null);
+    setDeleteConfirmation(null);
     selectedSpeakerRef.current = session.characterId ?? null;
     dispatchMetadata({ type: "session", session });
     if (session.status === "archived" || (session.continuation && session.continuation !== "available")) cancelEdit();
@@ -767,7 +768,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
   async function toggleMemory() {
     if (memoryPending) return;
     setStatus(null);
-    setDeleteConfirmMessageId(null);
+    setDeleteConfirmation(null);
     const next = !memoryEnabled;
     setMemoryPending(true);
     delivery.context({ invalidate: true });
@@ -791,42 +792,43 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
   }
 
   async function deleteMessage(messageId: string) {
-    setStatus(null);
-    if (deleteConfirmMessageId !== messageId) {
-      setDeleteConfirmMessageId(messageId);
-      setStatus("Press Confirm delete to remove your message and the reply.");
+    if (pending || hasGeneratingReply) return;
+    const reply = chatReplyForMessage(messages, messageId);
+    const attempt = reply?.attempt;
+    if (!reply || !attempt || !Number.isSafeInteger(attempt) || attempt < 1) {
+      setDeleteConfirmation(null);
+      setStatus("Reload this chat before deleting the message.");
       return;
     }
+    if (deleteConfirmation?.messageId !== messageId || deleteConfirmation.attempt !== attempt) {
+      setStatus(null);
+      setUpgradeReason(null);
+      const paired = messages.some(item => item.role === "user" && item.id === reply.replyToMessageId);
+      const prompt = paired
+        ? "Press Confirm delete to remove your message and the reply."
+        : "Press Confirm delete to remove this reply.";
+      setDeleteConfirmation({ messageId, attempt, prompt });
+      return;
+    }
+    setDeleteConfirmation(null);
+    setStatus(null);
+    setPending(true);
     stopVoice();
-    delivery.context({ invalidate: true });
     try {
-      const response = await fetchForSession(`/api/v1/messages/${encodeURIComponent(messageId)}`, {
-        method: "DELETE",
-      });
-      if (response.ok) {
-        delivery.removeTurn(messageId);
-        setDeleteConfirmMessageId(null);
-      } else {
-        setStatus(chatFailureCopy(
-          await response.json().catch(() => null),
-          "Couldn't delete the message. Please try again.",
-        ));
-        setDeleteConfirmMessageId(null);
-      }
-    } catch {
-      setStatus("Couldn't delete the message. Please try again.");
-      setDeleteConfirmMessageId(null);
+      await delivery.deleteTurn(messageId, deleteConfirmation.attempt);
+    } finally {
+      setPending(false);
     }
   }
 
-  async function regenerate(messageId: string) {
+  async function regenerate(messageId: string, attempt: number) {
     if (pending || hasGeneratingReply) return;
     setPending(true);
     stopVoice();
     setStatus(null);
-    setDeleteConfirmMessageId(null);
+    setDeleteConfirmation(null);
     try {
-      await delivery.regenerate(messageId);
+      await delivery.regenerate(messageId, attempt);
     } finally {
       setPending(false);
     }
@@ -837,7 +839,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
     setPending(true);
     stopVoice();
     setStatus(null);
-    setDeleteConfirmMessageId(null);
+    setDeleteConfirmation(null);
     try {
       await delivery.selectVersion(messageId, ordinal, attempt);
     } finally {
@@ -858,8 +860,8 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
     changeEdit: setEditingContent,
     report: reportMessage,
     remove: (messageId) => void deleteMessage(messageId),
-    cancelDelete: () => setDeleteConfirmMessageId(null),
-    regenerate: (messageId) => void regenerate(messageId),
+    cancelDelete: () => setDeleteConfirmation(null),
+    regenerate: (messageId, attempt) => void regenerate(messageId, attempt),
     selectVersion: (messageId, ordinal, attempt) => void selectReplyVersion(messageId, ordinal, attempt),
     play: (messageId, text) => void voice.play(messageId, text),
     confirmVoice: (confirmation) => void voice.play(confirmation.messageId, confirmation.text, confirmation.quote.quoteToken!),
@@ -984,7 +986,7 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
                 editingTarget={editingTarget}
                 editingContent={editingContent}
                 editingPending={editingPending}
-                deleteConfirmMessageId={deleteConfirmMessageId}
+                deleteConfirmMessageId={deleteConfirmation?.messageId ?? null}
                 actionsPending={pending || editingPending || voiceCall.active}
                 canSendNow={!sendBlocked && !speakerPending && !hasGeneratingReply && !editingPending}
                 voicePreparingIds={voice.preparingIds}
@@ -1013,14 +1015,14 @@ function ChatSessionContent({ id, groupMode, viewer }: Readonly<{ id: string; gr
                   发送失败这些提示用户一条都看不到，表现得像按钮没反应。 */}
               {/* The chat page has no bottom tab bar: the composer owns the bottom edge. */}
               <div ref={composerDockRef} className="sticky bottom-0 z-10 mt-4 bg-[rgb(13,13,13)] pb-[env(safe-area-inset-bottom)]">
-                {status ? (
+                {status || deleteConfirmation ? (
                   <p
                     aria-live="polite"
                     className="pb-1 text-[13px] font-semibold text-[#ff7ac8]"
                     data-testid="chat-session-status"
                     role="status"
                   >
-                    {status}
+                    {status ?? deleteConfirmation?.prompt}
                     {upgradeReason ? (
                       <>
                         {" "}

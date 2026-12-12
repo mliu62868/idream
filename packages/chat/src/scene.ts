@@ -520,7 +520,7 @@ export async function projectSceneForReply(
       for await (const chunk of adapter.stream([
         { role: "system", content: system ?? (kind === "extraction" ? SCENE_PROJECTION_PROMPT : SCENE_COMPLETION_PROMPT), timestamp: Date.now() },
         { role: "user", content: payload, timestamp: Date.now() },
-      ], { maxTokens: phase.maxOutputTokens, signal: options.signal })) {
+      ], { maxTokens: phase.maxOutputTokens, signal: options.signal, allowRetry: false })) {
         if (chunk.type === "text_end") text += chunk.content;
         if (chunk.type === "error") throw adapter.getError(chunk.error) ?? new Error(chunk.error.errorMessage);
         if (chunk.type === "done") {

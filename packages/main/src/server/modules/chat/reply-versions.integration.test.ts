@@ -64,6 +64,26 @@ async function versionsOf(userId: string, sessionId: string, assistantMessageId:
 }
 
 describe("reply versions", () => {
+  it("swaps at capacity without evicting another version and trims only on generation", async () => {
+    const f = await fixture({ memory: false });
+    const first = await f.send();
+    await commitChatTerminal(sent(first, "Reply 1"));
+    for (let n = 2; n <= 10; n++) await regenerate(f.userId, first.assistantMessageId, `Reply ${n}`);
+    const read = () => versionsOf(f.userId, f.sessionId, first.assistantMessageId);
+    let reply = await read();
+    const all = Array.from({ length: 10 }, (_, i) => `Reply ${i + 1}`);
+    for (const ordinal of [1, 5, 10]) {
+      await selectChatReplyVersion(f.userId, first.assistantMessageId, { ordinal, expectedAttempt: reply.attempt });
+      reply = await read();
+      expect(reply.content).toBe(`Reply ${ordinal}`);
+      expect(reply.replyVersions?.map(v => v.content)).toEqual(all);
+      expect(reply.replyVersions?.filter(v => v.current).map(v => v.ordinal)).toEqual([ordinal]);
+    }
+    await regenerate(f.userId, first.assistantMessageId, "Next");
+    expect((await read()).replyVersions?.map(v => v.content)).toEqual([...all.slice(1), "Next"]);
+    expect(await prisma.chatTurnUsageFact.count({ where: { turnId: first.turnId } })).toBe(1);
+  });
+
   it("keeps regenerated text replies and switches back without a Chat execution or charge", async () => {
     const f = await fixture({ memory: false });
     const first = await f.send();

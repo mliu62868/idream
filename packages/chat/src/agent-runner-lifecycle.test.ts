@@ -295,6 +295,42 @@ describe("AgentRun account-erasure drain", () => {
     await expect(cancelAgentRunsForUser("user-1")).resolves.toBe(0);
   });
 
+  it("dispatches before Redis acknowledges start, preserving stream order and discarding revoked text", async () => {
+    const opening = Promise.withResolvers<void>();
+    stream.appendStreamEvent.mockImplementationOnce(() => opening.promise);
+    runtime.runCompanion.mockImplementationOnce(async (invocation, port: CompanionRuntimePort) => {
+      const identity = {
+        invocationId: invocation.invocationId, attemptId: invocation.attemptId,
+        occurredAt: "2026-08-28T12:00:00.000Z",
+      };
+      await port.emit({ ...identity, sequence: 1, type: "model_request_started", request: {
+        bodyDigest: "a".repeat(64), systemPromptDigest: "b".repeat(64), estimatedInputTokens: 20,
+        provider: "openai", model: "test-model", usage: null,
+      } });
+      await port.emit({ ...identity, sequence: 2, type: "text_delta", delta: "withdrawn" });
+      await port.emit({ ...identity, sequence: 3, type: "text_reset" });
+      await port.emit({ ...identity, sequence: 4, type: "text_delta", delta: "I stay beside you." });
+      await port.commit(terminalCandidate(invocation.attemptId));
+    });
+
+    await acceptAgentRun(agentRunInput());
+    try {
+      await vi.waitFor(() => expect(store.appendAgentRunEvent).toHaveBeenCalledWith(
+        "turn-1", 1, "pi.model_request_started", expect.anything(),
+      ));
+      expect(stream.appendStreamEvent.mock.calls.map(([, event]) => event)).toEqual([{ type: "start", attempt: 1 }]);
+    } finally {
+      opening.resolve();
+      await vi.waitFor(() => expect(store.completeAgentRun).toHaveBeenCalled());
+    }
+    expect(stream.appendStreamEvent.mock.calls.map(([, event]) => event)).toEqual([
+      { type: "start", attempt: 1 },
+      { type: "replace", attempt: 1, seq: 1, content: "" },
+      { type: "delta", attempt: 1, seq: 2, delta: "I stay beside you." },
+      expect.objectContaining({ type: "done" }),
+    ]);
+  });
+
   it("journals the next model dispatch while the media notification is waiting for Redis", async () => {
     const pendingPublication = Promise.withResolvers<void>();
     stream.appendStreamEvent.mockImplementation(async (_key, event) => {

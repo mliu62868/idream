@@ -48,6 +48,36 @@ function entry(overrides?: Partial<CharacterMediaLibraryEntry>): CharacterMediaL
 }
 
 describe("Paid curated media Gate A & lockless routing", () => {
+  it.each([
+    ["hat", "Standing near that train", ["portrait"], false],
+    ["rain", "Standing near that train", [], false],
+    ["red scarf", "A dress in red", ["scarf in blue"], false],
+    ["hat", "That blue hat, by the sea.", [], true],
+    ["red scarf", "By the window", ["Wearing a RED   SCARF."], true],
+    ["红围巾", "戴着红围巾的她", [], true],
+  ] as const)("checks '%s' inside individual observations of '%s'", (required, description, facts, allowed) => {
+    expect(passesPaidCuratedGateA(entry({ description, facts: [...facts], absentFacts: [] }), {
+      kind: "image", requestedNudity: "none", mustHave: [required], mustExclude: [],
+    })).toBe(allowed);
+  });
+
+  it("rejects a required detail marked absent even if the description mentions it", () => {
+    expect(passesPaidCuratedGateA(entry({ description: "Portrait without a hat" }), {
+      kind: "image", requestedNudity: "none", mustHave: ["Hat"], mustExclude: [],
+    })).toBe(false);
+  });
+
+  it.each([
+    ["hat", "red hat", "Without a red hat", false],
+    ["hat", "that train", "On that train", true],
+    ["red hat", "hat", "In a blue hat", true],
+    ["sun hat", "blue sun hat", "Portrait without a blue sun hat.", false],
+  ])("verifies the scope of absent '%s' when asked for '%s'", (absent, required, description, allowed) => {
+    expect(passesPaidCuratedGateA(entry({ description, facts: [], absentFacts: [absent] }), {
+      kind: "image", requestedNudity: "none", mustHave: [required], mustExclude: [],
+    })).toBe(allowed);
+  });
+
   it("enforces strict wardrobe, distributionScope, closed-world mustExclude, mustHave, and video constraints", () => {
     const beachPhoto = entry();
     expect(passesPaidCuratedGateA(beachPhoto, {

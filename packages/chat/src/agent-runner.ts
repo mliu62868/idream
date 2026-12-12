@@ -154,7 +154,12 @@ async function executeAgentRun(turnId: string, attempt: number, signal: AbortSig
   const snapshot = input.snapshot;
   const attemptId = `${snapshot.assistantMessageId}:${snapshot.attempt}`;
   const key = streamKey(snapshot.assistantMessageId);
-  const publish = createAgentRunStreamPublisher(turnId, attempt, key);
+  const append = createAgentRunStreamPublisher(turnId, attempt, key);
+  let opening: Promise<void> | undefined;
+  const publish: PublishStreamEvent = async event => {
+    if (opening) await opening;
+    await append(event);
+  };
   const existingProposal = await readAgentRunProposal(turnId, attempt);
   if (existingProposal) {
     await appendAgentRunEvent(turnId, attempt, "recovery.terminal_proposal", {
@@ -191,7 +196,11 @@ async function executeAgentRun(turnId: string, attempt: number, signal: AbortSig
       // an unknown model request cannot recover the original reply safely.
       throw new Error(runtimeFailure.message);
     }
-    await publish({ type: "start", attempt: snapshot.attempt });
+    // Redis orders the public events, but its acknowledgement is not an
+    // admission condition for preparation or durable model dispatch.
+    opening = append({ type: "start", attempt: snapshot.attempt });
+    // Observe schema errors immediately; the join below still propagates them.
+    void opening.catch(error => logger.error({ err: error, attempt }, "Invalid Chat stream start"));
     await appendAgentRunEvent(turnId, attempt, "admitted", {
       attemptId,
       sessionId: snapshot.sessionId,
@@ -235,6 +244,7 @@ async function executeAgentRun(turnId: string, attempt: number, signal: AbortSig
     ];
     const coalescer = createDeltaCoalescer(async (delta) => {
       try {
+        await opening;
         // Re-check durable Stop/erasure fences inside timer-driven flushes so
         // buffered tokens can never escape after cancellation.
         await assertNotFenced(runFenceScopes);
@@ -242,7 +252,7 @@ async function executeAgentRun(turnId: string, attempt: number, signal: AbortSig
         if (error instanceof ChatFenceError) return;
         throw error;
       }
-      await publish({ type: "delta", attempt: snapshot.attempt, seq: nextSequence(), delta });
+      await append({ type: "delta", attempt: snapshot.attempt, seq: nextSequence(), delta });
     });
     const port: CompanionRuntimePort = {
       emit: async (event) => {
@@ -411,6 +421,9 @@ async function executeAgentRun(turnId: string, attempt: number, signal: AbortSig
     if (ack.accepted) await finalizeAcceptedProposal(proposal, ack);
     else return;
     if (!cancelled) throw error;
+  } finally {
+    // Drain even on early cancellation before erasure may remove the stream.
+    await opening;
   }
 }
 
@@ -695,6 +708,8 @@ async function projectStreamEvent(
     return;
   }
   if (event.type === "text_reset") {
+    // Never force a withdrawn draft onto the wire. Drain only prior writes.
+    coalescer.discard();
     await coalescer.flush();
     await publish({ type: "replace", attempt, seq: nextSequence(), content: "" });
     return;

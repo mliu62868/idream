@@ -172,7 +172,7 @@ describe("reply delivery through its public hook boundary", () => {
   const onRepliesInvalidated = vi.fn<(ids: readonly string[]) => void>();
   const onStatus = vi.fn<(status: string | null) => void>();
   const onStatusClear = vi.fn<(status: string) => void>();
-  const onStreamUnhealthy = vi.fn<() => void>();
+  const onReconcileNeeded = vi.fn<() => void>();
 
   function Harness() {
     const [rows, setMessages] = useState<ChatMessage[]>([opening]);
@@ -180,7 +180,7 @@ describe("reply delivery through its public hook boundary", () => {
     replaceMessages = setMessages;
     delivery = useChatReplyDelivery({
       conversationId: "session-1", messages: rows, setMessages, readSession, request,
-      onSession, onSessionReadError: () => undefined, onRepliesInvalidated, onStatus, onStatusClear, onStreamUnhealthy,
+      onSession, onSessionReadError: () => undefined, onRepliesInvalidated, onStatus, onStatusClear, onReconcileNeeded,
     });
     return null;
   }
@@ -198,7 +198,7 @@ describe("reply delivery through its public hook boundary", () => {
     onRepliesInvalidated.mockReset();
     onStatus.mockReset();
     onStatusClear.mockReset();
-    onStreamUnhealthy.mockReset();
+    onReconcileNeeded.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -220,6 +220,15 @@ describe("reply delivery through its public hook boundary", () => {
     }));
     return FakeEventSource.instances.at(-1)!;
   }
+
+  it("waits for Main to admit a pending Voice Call reply before subscribing", async () => {
+    await startReply({ ...streamingReply, status: "pending" });
+    expect(FakeEventSource.instances).toHaveLength(0);
+    expect(messages.at(-1)?.status).toBe("pending");
+    await act(async () => { await delivery.refresh(); });
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(FakeEventSource.instances[0]?.url).toContain("attempt=1");
+  });
 
   it.each(["accepted", "completed", "failed"])("keeps a textless %s attachment reply after done and refresh", async attachmentStatus => {
     const stream = await startReply();
@@ -255,6 +264,80 @@ describe("reply delivery through its public hook boundary", () => {
 
     expect(messages.find(({ id }) => id === streamingReply.id)).toMatchObject({ content: "Once upon", status: "generating" });
     expect(FakeEventSource.instances).toHaveLength(1);
+    expect(stream.closed).toBe(false);
+  });
+
+  it("reads a burst of attachment receipts once in flight and once after the final change", async () => {
+    const stream = await startReply();
+    const first = Promise.withResolvers<ChatSession>();
+    const quote = { id: "quote-1", kind: "generated_image", status: "awaiting_confirmation" };
+    const accepted = { ...streamingReply, attachments: [{ ...quote, status: "accepted" }] };
+    readSession.mockImplementationOnce(() => first.promise)
+      .mockResolvedValue(session([opening, userTurn, accepted]));
+    await act(async () => {
+      stream.emit("attachments_changed", { attempt: 1 });
+      stream.emit("attachments_changed", { attempt: 1 });
+      stream.emit("attachments_changed", { attempt: 1 });
+      stream.emit("delta", { attempt: 1, delta: "Still here." });
+    });
+    expect(readSession).toHaveBeenCalledTimes(1);
+    expect(messages.at(-1)?.content).toBe("Still here.");
+    await act(async () => first.resolve(session([opening, userTurn, { ...streamingReply, attachments: [quote] }])));
+    expect(readSession).toHaveBeenCalledTimes(2);
+    expect(messages.at(-1)).toEqual({ ...accepted, content: "Still here." });
+    expect(stream.closed).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("discards a queued attachment refresh after the reply was replaced", async () => {
+    const stream = await startReply();
+    const first = Promise.withResolvers<ChatSession>();
+    readSession.mockImplementationOnce(() => first.promise);
+    await act(async () => {
+      stream.emit("attachments_changed", { attempt: 1 });
+      stream.emit("attachments_changed", { attempt: 1 });
+    });
+    const next = await startReply({ ...streamingReply, attempt: 2 });
+    await act(async () => first.resolve(session([opening, userTurn, streamingReply])));
+    expect(readSession).toHaveBeenCalledTimes(1);
+    expect(messages.at(-1)?.attempt).toBe(2);
+    expect(next.closed).toBe(false);
+  });
+
+  it.each(["before", "after", "other page"])("only skips a queued attachment read when the poll covers its last receipt (poll %s)", async timing => {
+    const stream = await startReply();
+    const first = Promise.withResolvers<ChatSession>();
+    const quote = { id: "quote-1", kind: "generated_image", status: "awaiting_confirmation" };
+    const accepted = { ...streamingReply, attachments: [{ ...quote, status: "accepted" }] };
+    const quoted = session([opening, userTurn, { ...streamingReply, attachments: [quote] }]);
+    const updated = session([opening, userTurn, accepted]);
+    const otherPage = { ...session([{ ...opening, id: "assistant-2" }]), page: { hasEarlier: true, earliestTurnId: "turn-2" } };
+    const poll = Promise.withResolvers<ChatSession>();
+    readSession.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => poll.promise).mockResolvedValue(updated);
+    await act(async () => stream.emit("attachments_changed", { attempt: 1 }));
+    await act(async () => {
+      if (timing === "before") void delivery.refresh();
+      stream.emit("attachments_changed", { attempt: 1 });
+      if (timing !== "before") void delivery.refresh();
+      poll.resolve(timing === "other page" ? otherPage : timing === "after" ? updated : quoted);
+    });
+    await act(async () => first.resolve(quoted));
+    expect(messages.at(-1)).toEqual(accepted);
+    expect(readSession).toHaveBeenCalledTimes(timing === "after" ? 2 : 3);
+    expect(onReconcileNeeded).not.toHaveBeenCalled();
+    expect(stream.closed).toBe(false);
+  });
+
+  it("does not wake an extra poll when a newer read already delivered a failed notification's card", async () => {
+    const stream = await startReply();
+    const first = Promise.withResolvers<ChatSession>();
+    const accepted = { ...streamingReply, attachments: [{ id: "image-1", kind: "generated_image", status: "accepted" }] };
+    readSession.mockImplementationOnce(() => first.promise).mockResolvedValueOnce(session([opening, userTurn, accepted]));
+    await act(async () => stream.emit("attachments_changed", { attempt: 1 }));
+    await act(async () => { await delivery.refresh(); });
+    await act(async () => first.reject(new Error("temporary outage")));
+    expect(messages.at(-1)).toEqual(accepted);
+    expect(onReconcileNeeded).not.toHaveBeenCalled();
     expect(stream.closed).toBe(false);
   });
 
@@ -356,6 +439,50 @@ describe("reply delivery through its public hook boundary", () => {
     expect(messages.at(-1)?.content).toBe("Partial spoken answer keeps streaming");
   });
 
+  it.each(["pending", "generating"])("keeps cards and the in-flight refresh across a repeated empty %s admission", async status => {
+    const stream = await startReply();
+    const quote = { id: "quote-1", kind: "generated_image", status: "awaiting_confirmation" };
+    const quoted = { ...streamingReply, attachments: [quote] };
+    const accepted = { ...streamingReply, attachments: [{ ...quote, status: "accepted" }] };
+    const next = Promise.withResolvers<ChatSession>();
+    readSession.mockResolvedValueOnce(session([opening, userTurn, quoted])).mockImplementationOnce(() => next.promise);
+    await act(async () => stream.emit("attachments_changed", { attempt: 1 }));
+    await act(async () => stream.emit("attachments_changed", { attempt: 1 }));
+    await startReply({ ...streamingReply, status });
+    expect(messages.at(-1)).toEqual(quoted);
+    await act(async () => next.resolve(session([opening, userTurn, accepted])));
+    expect(messages.at(-1)).toEqual(accepted);
+    expect(readSession).toHaveBeenCalledTimes(2);
+    expect(stream.closed).toBe(false);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it("accepts new cards on a Voice Call receipt while the same attempt is live", async () => {
+    const stream = await startReply();
+    const accepted = { ...streamingReply, attachments: [{ id: "image-1", kind: "generated_image", status: "accepted" }] };
+    await startReply(accepted);
+    expect(messages.at(-1)).toEqual(accepted);
+    expect(stream.closed).toBe(false);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it("lets Main recover a dead stream even if an empty Voice Call ACK repeats before its read completes", async () => {
+    const stream = await startReply();
+    const quoted = { ...streamingReply, attachments: [{ id: "quote-1", kind: "generated_image", status: "awaiting_confirmation" }] };
+    const terminal = { ...quoted, status: "sent", content: "The final reply." };
+    const poll = Promise.withResolvers<ChatSession>();
+    readSession.mockResolvedValueOnce(session([opening, userTurn, quoted])).mockImplementationOnce(() => poll.promise);
+    await act(async () => stream.emit("attachments_changed", { attempt: 1 }));
+    stream.readyState = FakeEventSource.CLOSED;
+    await act(async () => stream.emit("error", {}));
+    await act(async () => { void delivery.refresh(); });
+    await startReply();
+    expect(messages.at(-1)).toEqual(quoted);
+    await act(async () => poll.resolve(session([opening, userTurn, terminal])));
+    expect(messages.at(-1)).toEqual(terminal);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
   it("does not carry provisional text into a newer attempt delivered by a Voice Call receipt", async () => {
     const previous = await startReply();
     await act(async () => previous.emit("delta", { delta: "Earlier provisional answer" }));
@@ -370,13 +497,103 @@ describe("reply delivery through its public hook boundary", () => {
     expect(FakeEventSource.instances[1]?.closed).toBe(false);
   });
 
+  it.each(["conflict", "lost", "wrong reply", "wrong attempt", "server error"])(
+    "reads Main once without replaying a regenerate after a %s response",
+    async (outcome) => {
+      const original = { ...streamingReply, attempt: 4, status: "sent", content: "Original" };
+      readSession.mockResolvedValueOnce(session([opening, userTurn, original]));
+      await act(async () => { await delivery.refresh(); });
+      const current = { ...original, attempt: 5, content: "Current" };
+      readSession.mockClear().mockResolvedValueOnce(session([opening, userTurn, current]));
+      if (outcome === "lost") request.mockRejectedValueOnce(new TypeError("Connection lost"));
+      else if (outcome === "conflict" || outcome === "server error") {
+        request.mockResolvedValueOnce(Response.json({}, { status: outcome === "conflict" ? 409 : 503 }));
+      } else {
+        request.mockResolvedValueOnce(Response.json({
+          assistantMessageId: outcome === "wrong reply" ? "other" : original.id,
+          attempt: outcome === "wrong attempt" ? 6 : 5, status: "generating",
+          streamUrl: "/api/v1/messages/assistant-1/stream?attempt=5",
+        }));
+      }
+      await act(async () => { await delivery.regenerate(original.id, original.attempt); });
+      expect(request).toHaveBeenCalledExactlyOnceWith("/api/v1/messages/assistant-1/regenerate", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ attempt: 4 }),
+      });
+      expect(readSession).toHaveBeenCalledTimes(1);
+      expect(messages.at(-1)).toEqual(current);
+      expect(onStatus).toHaveBeenLastCalledWith("This reply changed. Showing the latest version.");
+      expect(FakeEventSource.instances).toHaveLength(0);
+    },
+  );
+
+  it.each(["conflict", "lost", "wrong reply", "wrong attempt", "wrong status", "server error", "superseded"])(
+    "reads the current version without claiming a successful selection after a %s response",
+    async outcome => {
+      const selected = outcome === "lost" || outcome.startsWith("wrong");
+      const current = {
+        ...streamingReply, attempt: outcome === "superseded" ? 4 : 3, status: "sent", content: "Current",
+        replyVersions: [{ ordinal: selected ? 1 : 2, current: true, content: "Current" }],
+      };
+      readSession.mockResolvedValueOnce(session([opening, userTurn, current]));
+      if (outcome === "lost") request.mockRejectedValueOnce(new TypeError("Disconnected"));
+      else if (outcome === "conflict" || outcome === "server error") {
+        request.mockResolvedValueOnce(Response.json({}, { status: outcome === "conflict" ? 409 : 503 }));
+      } else {
+        request.mockResolvedValueOnce(Response.json({
+          assistantMessageId: outcome === "wrong reply" ? "other" : current.id,
+          attempt: outcome === "wrong attempt" ? 4 : 3, status: outcome === "wrong status" ? "pending" : "sent",
+        }));
+      }
+      await act(async () => { expect(await delivery.selectVersion(current.id, 1, 2)).toBe(false); });
+      expect(request).toHaveBeenCalledExactlyOnceWith("/api/v1/messages/assistant-1/versions/select", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ordinal: 1, attempt: 2 }),
+      });
+      expect(readSession).toHaveBeenCalledTimes(1);
+      expect(messages.at(-1)).toEqual(current);
+      expect(onStatus).toHaveBeenLastCalledWith(selected
+        ? "That version is currently selected."
+        : "This reply changed. Showing the latest version.");
+      expect(FakeEventSource.instances).toHaveLength(0);
+    },
+  );
+
+  it("leaves a lost version selection unconfirmed if the authority read also fails", async () => {
+    request.mockRejectedValueOnce(new TypeError("Disconnected"));
+    readSession.mockRejectedValueOnce(new TypeError("Offline"));
+    await act(async () => { expect(await delivery.selectVersion(streamingReply.id, 1, 2)).toBe(false); });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(readSession).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenLastCalledWith("Couldn't confirm the selected version. Reload this chat to check.");
+  });
+
+  it.each(["sent", "blocked", "cancelled", "failed"])(
+    "reads an already %s regenerate from Main without reopening a stream or reporting a conflict",
+    async status => {
+      const original = { ...streamingReply, attempt: 1, status: "sent", content: "Old answer" };
+      readSession.mockResolvedValueOnce(session([opening, userTurn, original]));
+      await act(async () => { await delivery.refresh(); });
+      const current = { ...streamingReply, attempt: 2, status, content: status === "sent" ? "New answer" : "" };
+      readSession.mockClear().mockResolvedValueOnce(session([opening, userTurn, current]));
+      request.mockResolvedValueOnce(Response.json({
+        assistantMessageId: current.id, attempt: current.attempt, status, streamUrl: null,
+      }));
+      await act(async () => { await delivery.regenerate(original.id, original.attempt); });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(readSession).toHaveBeenCalledTimes(1);
+      expect(messages.at(-1)).toEqual(current);
+      expect(FakeEventSource.instances).toHaveLength(0);
+      expect(onStatus).not.toHaveBeenCalledWith("This reply changed. Showing the latest version.");
+      if (status === "blocked") expect(onStatus).toHaveBeenCalledWith("That message was blocked by our safety policy.");
+    },
+  );
+
   it("keeps the completed new attempt when its earlier regenerate acknowledgement arrives late", async () => {
     readSession.mockResolvedValue(session([opening, userTurn, { ...streamingReply, status: "sent", content: "Original reply" }]));
     await act(async () => { await delivery.refresh(); });
     const response = Promise.withResolvers<Response>();
     request.mockImplementationOnce(() => response.promise);
     let regenerating!: ReturnType<typeof delivery.regenerate>;
-    await act(async () => { regenerating = delivery.regenerate(streamingReply.id); });
+    await act(async () => { regenerating = delivery.regenerate(streamingReply.id, 1); });
     const terminal = { ...streamingReply, attempt: 2, status: "sent", content: "Regenerated reply" };
     readSession.mockResolvedValue(session([opening, userTurn, terminal]));
     await act(async () => { await delivery.refresh(); });
@@ -390,6 +607,29 @@ describe("reply delivery through its public hook boundary", () => {
 
     expect(messages.at(-1)).toEqual(terminal);
     expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  it("does not replace a live reply with its delayed pending regenerate receipt", async () => {
+    readSession.mockResolvedValueOnce(session([opening, userTurn, { ...streamingReply, status: "sent", content: "Original" }]));
+    await act(async () => { await delivery.refresh(); });
+    const response = Promise.withResolvers<Response>();
+    request.mockReturnValueOnce(response.promise);
+    let regenerating!: Promise<void>;
+    await act(async () => { regenerating = delivery.regenerate(streamingReply.id, 1); });
+    readSession.mockResolvedValueOnce(session([opening, userTurn, { ...streamingReply, attempt: 2 }]));
+    await act(async () => { await delivery.refresh(); });
+    const current = FakeEventSource.instances[0]!;
+    await act(async () => current.emit("delta", { attempt: 2, delta: "Still typing" }));
+    await act(async () => {
+      response.resolve(Response.json({
+        assistantMessageId: streamingReply.id, attempt: 2, status: "pending",
+        streamUrl: "/api/v1/messages/assistant-1/stream?attempt=2",
+      }));
+      await regenerating;
+    });
+    expect(messages.at(-1)).toMatchObject({ status: "generating", attempt: 2, content: "Still typing" });
+    expect(current.closed).toBe(false);
+    expect(FakeEventSource.instances).toHaveLength(1);
   });
 
   it("accepts fresh terminal content and attachment updates without reopening its attempt", async () => {
@@ -421,6 +661,23 @@ describe("reply delivery through its public hook boundary", () => {
 
     expect(messages).toEqual([opening]);
     expect(current.closed).toBe(true);
+  });
+
+  it("retires a live stream when a complete snapshot no longer contains the reply", async () => {
+    const stream = await startReply();
+    await act(async () => stream.emit("error", {}));
+    readSession.mockResolvedValue(session([opening]));
+    await act(async () => { await delivery.refresh(); });
+    await act(async () => {
+      stream.emit("attachments_changed", { attempt: 1 });
+      await vi.advanceTimersByTimeAsync(CHAT_STREAM_RECONNECT_NOTICE_DELAY_MS);
+    });
+
+    expect(messages).toEqual([opening]);
+    expect(stream.closed).toBe(true);
+    expect(readSession).toHaveBeenCalledTimes(1);
+    expect(onStatus).not.toHaveBeenCalledWith(CHAT_STREAM_RECONNECT_NOTICE);
+    expect(onReconcileNeeded).not.toHaveBeenCalled();
   });
 
   it("forgets terminal observations when the conversation lifecycle resets", async () => {
@@ -499,11 +756,28 @@ describe("reply delivery through its public hook boundary", () => {
     expect(messages.at(-1)?.content).toBe("Current reply keeps streaming");
   });
 
+  it.each(["local", "remote"])("does not resurrect a Turn on a late receipt after %s deletion", async origin => {
+    const stream = await startReply();
+    if (origin === "local") {
+      request.mockResolvedValueOnce(Response.json({ ok: true }));
+      await act(async () => delivery.deleteTurn(userTurn.id, 1));
+    } else {
+      readSession.mockResolvedValueOnce(session([opening]));
+      await act(async () => { await delivery.refresh(); });
+    }
+    expect(stream.closed).toBe(true);
+    expect(messages).toEqual([opening]);
+    await startReply();
+    expect(messages).toEqual([opening]);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
   it("leaves historical messages intact when a removed Turn is already absent from authority", async () => {
     const removed = await startReply();
     readSession.mockResolvedValue(session([opening, userTurn]));
     await act(async () => { await delivery.refresh(); });
-    await act(async () => delivery.removeTurn(streamingReply.id));
+    request.mockResolvedValueOnce(Response.json({ ok: true }));
+    await act(async () => delivery.deleteTurn(streamingReply.id, 1));
 
     expect(messages).toEqual([opening, userTurn]);
     expect(messages[0]).toBe(opening);
@@ -511,7 +785,60 @@ describe("reply delivery through its public hook boundary", () => {
     expect(removed.closed).toBe(true);
   });
 
-  it.each(["edit", "regenerate"] as const)("revokes a %s response body that arrives after delivery reset", async (operation) => {
+  it.each(["edit", "selection", "regenerate"])("retries only the read after a committed %s loses its first session response", async operation => {
+    const original = { ...streamingReply, attempt: 2, content: "Old reply", status: "sent" };
+    readSession.mockResolvedValueOnce(session([opening, userTurn, original]));
+    await act(async () => { await delivery.refresh(); });
+    const revised = { ...original, attempt: 3, content: "New reply" };
+    const edited = operation === "edit" ? { ...userTurn, content: "Edited" } : userTurn;
+    request.mockResolvedValueOnce(Response.json({ assistantMessageId: original.id, attempt: 3, status: "sent" }));
+    readSession.mockClear().mockRejectedValueOnce(new TypeError("Disconnected"))
+      .mockResolvedValueOnce(session([opening, edited, revised]));
+    await act(async () => {
+      const revision = operation === "edit"
+        ? delivery.edit({ messageId: userTurn.id, content: edited.content, attempt: 2, idempotencyKey: "edit-2", allowPaidImage: false })
+        : operation === "selection" ? delivery.selectVersion(original.id, 1, 2) : delivery.regenerate(original.id, 2);
+      await vi.advanceTimersByTimeAsync(500);
+      const result = await revision;
+      if (operation === "regenerate") expect(result).toBeUndefined();
+      else expect(result).toBe(operation === "edit" ? "applied" : true);
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(readSession).toHaveBeenCalledTimes(2);
+    expect(messages).toEqual([opening, edited, revised]);
+    expect(FakeEventSource.instances).toHaveLength(0);
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+  it("never applies a previous owner's version selection after a reset", async () => {
+    const response = Promise.withResolvers<Response>();
+    request.mockReturnValueOnce(response.promise);
+    let selection!: Promise<boolean>;
+    await act(async () => { selection = delivery.selectVersion(streamingReply.id, 1, 2); });
+    await act(async () => delivery.reset());
+    await act(async () => {
+      response.resolve(Response.json({ assistantMessageId: streamingReply.id, attempt: 3, status: "sent" }));
+      expect(await selection).toBe(false);
+    });
+    expect(onRepliesInvalidated).not.toHaveBeenCalled();
+    expect(readSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects an edit receipt for a different assistant before invalidating that reply", async () => {
+    readSession.mockResolvedValue(session([opening, userTurn, { ...streamingReply, content: "Original reply", status: "sent" }]));
+    await act(async () => { await delivery.refresh(); });
+    request.mockResolvedValueOnce(Response.json({ assistantMessageId: opening.id, attempt: 2, status: "sent" }));
+    await act(async () => {
+      expect(await delivery.edit({
+        messageId: userTurn.id, content: "Revised message", attempt: 1, idempotencyKey: "edit-1", allowPaidImage: false,
+      })).toBe("failed");
+    });
+    expect(onRepliesInvalidated).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(messages.at(-1)?.content).toBe("Original reply");
+  });
+
+  it.each(["edit", "regenerate", "selection", "delete"] as const)("revokes a %s response body that arrives after delivery reset", async (operation) => {
     readSession.mockResolvedValue(session([opening, userTurn, { ...streamingReply, content: "Original reply", status: "sent" }]));
     await act(async () => { await delivery.refresh(); });
     onSession.mockClear();
@@ -522,9 +849,11 @@ describe("reply delivery through its public hook boundary", () => {
     request.mockResolvedValueOnce(response);
     let mutation!: Promise<unknown>;
     await act(async () => {
-      mutation = operation === "edit"
-        ? delivery.edit({ messageId: userTurn.id, content: "Revised message", attempt: 1, idempotencyKey: "edit-1", allowPaidImage: false })
-        : delivery.regenerate(streamingReply.id);
+      if (operation === "edit") {
+        mutation = delivery.edit({ messageId: userTurn.id, content: "Revised message", attempt: 1, idempotencyKey: "edit-1", allowPaidImage: false });
+      } else if (operation === "selection") mutation = delivery.selectVersion(streamingReply.id, 1, 1);
+      else if (operation === "delete") mutation = delivery.deleteTurn(streamingReply.id, 1);
+      else mutation = delivery.regenerate(streamingReply.id, 1);
     });
     expect(response.json).toHaveBeenCalledTimes(1);
     await act(async () => {
@@ -614,6 +943,99 @@ describe("reply delivery through its public hook boundary", () => {
     expect(messages[1]).toBe(userTurn);
   });
 
+  it.each(["done", "error"])("closes %s immediately while a slow Main read owns recovery", async type => {
+    const stream = await startReply();
+    const first = Promise.withResolvers<ChatSession>();
+    readSession.mockImplementationOnce(() => first.promise);
+    await act(async () => stream.emit(type, { attempt: 1, ...(type === "error" ? { code: "provider_error" } : {}) }));
+    expect(stream.closed).toBe(true);
+    expect(delivery.streamHealthy()).toBe(false);
+    await act(async () => { await delivery.refresh(); });
+    expect(FakeEventSource.instances).toHaveLength(1);
+    await act(async () => first.resolve(session([opening, userTurn, streamingReply])));
+    readSession.mockResolvedValue(session([opening, userTurn, {
+      ...streamingReply, status: "sent", content: "Final response.",
+    }]));
+    await act(async () => { await delivery.refresh(); });
+    expect(messages.at(-1)?.content).toBe("Final response.");
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("subscribes to a successor already generating when terminal recovery reads Main", async () => {
+    const previous = await startReply();
+    readSession.mockResolvedValue(session([opening, userTurn, { ...streamingReply, attempt: 2 }]));
+    await act(async () => previous.emit("error", { code: "provider_error", attempt: 1 }));
+    expect(previous.closed).toBe(true);
+    expect(messages.at(-1)?.attempt).toBe(2);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    const current = FakeEventSource.instances[1]!;
+    expect(current.url).toContain("attempt=2");
+    await act(async () => current.emit("delta", { delta: "New answer", attempt: 2 }));
+    expect(messages.at(-1)?.content).toBe("New answer");
+    expect(onStatus).not.toHaveBeenCalledWith("Reply failed to load. Please try again.");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("does not let a different attempt replace the draft or end the live reply", async () => {
+    const stream = await startReply({ ...streamingReply, attempt: 2 });
+    await act(async () => {
+      stream.emit("delta", { attempt: 2, delta: "Current" });
+      stream.emit("replace", { attempt: 1, content: "Superseded" });
+      stream.emit("delta", { attempt: 1, delta: " old" });
+      stream.emit("done", { attempt: 1 });
+      stream.emit("error", { attempt: 1, code: "provider_error" });
+      stream.emit("delta", { attempt: 2, delta: " reply" });
+    });
+    expect(messages.at(-1)?.content).toBe("Current reply");
+    expect(readSession).not.toHaveBeenCalled();
+    expect(stream.closed).toBe(false);
+  });
+
+  it("does not restore an earlier draft after a replace while Main is confirming a textless reply", async () => {
+    const stream = await startReply({ ...streamingReply, content: "Provisional text" });
+    const final = Promise.withResolvers<ChatSession>();
+    readSession.mockImplementationOnce(() => final.promise);
+    await act(async () => stream.emit("replace", { attempt: 1, content: "" }));
+    await act(async () => stream.emit("done", { attempt: 1 }));
+    expect(messages.at(-1)?.content).toBe("");
+    await act(async () => final.resolve(session([opening, userTurn, {
+      ...streamingReply, status: "sent", attachments: [{ id: "quote", kind: "generated_image", status: "awaiting_confirmation" }],
+    }])));
+    expect(messages.at(-1)?.attachments?.[0]?.id).toBe("quote");
+  });
+
+  it("recovers a committed terminal via Main only when all three reads fail", async () => {
+    const stream = await startReply();
+    readSession.mockRejectedValue(new Error("Temporary outage"));
+    await act(async () => stream.emit("done", { attempt: 1 }));
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    expect(readSession).toHaveBeenCalledTimes(3);
+    expect(onReconcileNeeded).toHaveBeenCalledTimes(1);
+    readSession.mockResolvedValueOnce(session([opening, userTurn, streamingReply]))
+      .mockResolvedValueOnce(session([opening, userTurn, { ...streamingReply, content: "Recovered.", status: "sent" }]));
+    await act(async () => { await delivery.refresh(); });
+    expect(FakeEventSource.instances).toHaveLength(1);
+    await act(async () => { await delivery.refresh(); });
+    expect(messages.at(-1)?.content).toBe("Recovered.");
+  });
+
+  it.each(["in flight", "waiting to retry"])("stops terminal recovery %s once a poll delivers the final card", async timing => {
+    const stream = await startReply();
+    const first = Promise.withResolvers<ChatSession>();
+    const terminal = { ...streamingReply, status: "sent", attachments: [{ id: "image-1", kind: "generated_image", status: "accepted" }] };
+    readSession.mockImplementationOnce(() => first.promise).mockResolvedValue(session([opening, userTurn, terminal]));
+    await act(async () => stream.emit("done", { attempt: 1 }));
+    if (timing === "waiting to retry") await act(async () => first.reject(new Error("temporary outage")));
+    await act(async () => { await delivery.refresh(); });
+    if (timing === "in flight") await act(async () => first.resolve(session([opening, userTurn, streamingReply])));
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    expect(messages.at(-1)).toEqual(terminal);
+    expect(readSession).toHaveBeenCalledTimes(2);
+    expect(onReconcileNeeded).not.toHaveBeenCalled();
+    expect(stream.closed).toBe(true);
+  });
+
   it("retries a failed done read and keeps reading partial authority until the terminal row arrives", async () => {
     const stream = await startReply();
     readSession
@@ -623,12 +1045,14 @@ describe("reply delivery through its public hook boundary", () => {
     await act(async () => stream.emit("done", { attempt: 1 }));
     expect(readSession).toHaveBeenCalledTimes(1);
     expect(onSession).not.toHaveBeenCalled();
-    expect(stream.closed).toBe(false);
+    // Done ends the transport. Main recovery continues without resubscribing.
+    expect(stream.closed).toBe(true);
 
     await act(async () => { await vi.runOnlyPendingTimersAsync(); });
     expect(readSession).toHaveBeenCalledTimes(2);
     expect(messages.at(-1)).toMatchObject({ content: "Partial", status: "generating" });
-    expect(stream.closed).toBe(false);
+    expect(stream.closed).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(1);
 
     await act(async () => { await vi.runOnlyPendingTimersAsync(); });
     expect(readSession).toHaveBeenCalledTimes(3);
@@ -686,7 +1110,7 @@ describe("reply delivery through its public hook boundary", () => {
     await act(async () => stream.emit("error", {}));
     await act(async () => { vi.advanceTimersByTime(CHAT_STREAM_RECONNECT_NOTICE_DELAY_MS); });
     expect(onStatus).toHaveBeenCalledWith(CHAT_STREAM_RECONNECT_NOTICE);
-    expect(onStreamUnhealthy).toHaveBeenCalled();
+    expect(onReconcileNeeded).toHaveBeenCalled();
     stream.readyState = FakeEventSource.OPEN;
     await act(async () => stream.emit("delta", { delta: "Back again" }));
     expect(onStatusClear).toHaveBeenCalledWith(CHAT_STREAM_RECONNECT_NOTICE);
@@ -698,7 +1122,7 @@ describe("reply delivery through its public hook boundary", () => {
     await act(async () => stream.emit("delta", { delta: "The rain keeps falling" }));
     stream.readyState = FakeEventSource.CLOSED;
     await act(async () => stream.emit("error", {}));
-    expect(onStreamUnhealthy).toHaveBeenCalled();
+    expect(onReconcileNeeded).toHaveBeenCalled();
     readSession.mockResolvedValue(session([opening, userTurn, { ...streamingReply, content: "The rain" }]));
     await act(async () => { await delivery.refresh(); });
 

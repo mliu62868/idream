@@ -8,6 +8,7 @@ import { incrementCounter, observeHistogram } from "@idream/shared";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/lib/db";
 import { env } from "@/server/lib/env";
+import { Errors } from "@/server/lib/errors";
 import { logger } from "@/server/lib/logger";
 import {
   beginChatTurn,
@@ -19,6 +20,8 @@ import {
   type ChatTurnEditOptions,
 } from "./turn-ledger";
 import { isPermanentSnapshotFailure } from "./execution-snapshot";
+import { currentSendReceipt } from "./chat-read-model";
+import { ACTIVE_ASSISTANT_STATES } from "./turn-ledger-support";
 import { ADMISSION_EXPIRED_FAILURE_CODE, expirePendingChatTurn, type PendingAdmissionExpiry } from "./turn-terminal";
 import { loadChatAuthoritySnapshot, type ChatEntitlements } from "./chat-authority-snapshot";
 import {
@@ -34,6 +37,8 @@ const ADMISSION_PATH = "/internal/agent-runs";
 // not cost every send the dispatcher's full budget.
 const INLINE_ADMISSION_TIMEOUT_MS = 2_000;
 const DISPATCH_ADMISSION_TIMEOUT_MS = 5_000;
+// Fifty serial timeouts would outlast the default 180 s pending TTL.
+const DISPATCH_CONCURRENCY = 4;
 const ADMISSION_LEASE_MS = 15_000;
 const TERMINAL_COMMIT_GRACE_MS = 60_000;
 // A frozen snapshot that cannot be read is not repaired by waiting. Bound the
@@ -112,15 +117,20 @@ export async function beginAdmittedChatTurn(input: {
   const admission = begun.snapshot
     ? await attemptChatAgentRunAdmission(begun.snapshot, fetch, { mode: "inline", entitlements: begun.entitlements })
     : null;
-  const assistant = admission?.admitted
+  // An idempotent retry can already have cards and versions. A lost or
+  // late ACK can also race Main's terminal commit. Only fresh admissions can
+  // safely return the original empty bubble without another read.
+  const refresh = begun.duplicate || admission?.admitted === false;
+  const receipt = refresh ? await currentSendReceipt(input.userId, begun.assistant.turnId) : begun;
+  const assistant = !refresh && admission?.admitted
     ? { ...begun.assistant, status: "generating" as const }
-    : begun.assistant;
+    : receipt.assistant;
   return {
-    userMessage: begun.userMessage,
+    userMessage: receipt.userMessage,
     assistant,
     assistantMessageId: assistant.id,
-    streamUrl: begun.streamUrl,
-    ...(begun.safety ? { safety: begun.safety } : {}),
+    streamUrl: receipt.streamUrl,
+    ...(receipt.safety ? { safety: receipt.safety } : {}),
   };
 }
 
@@ -132,17 +142,13 @@ export async function editAndAdmitChatTurn(
 ) {
   requireChatAgentRuntime();
   const result = await editChatTurn(userId, messageId, content, options);
-  const admission = result.snapshot
-    ? await attemptChatAgentRunAdmission(result.snapshot, fetch, { mode: "inline" })
-    : null;
-  return publicRetry(result, admission?.admitted === true);
+  return admitRevision(userId, result);
 }
 
-export async function regenerateAndAdmitChatTurn(userId: string, messageId: string) {
+export async function regenerateAndAdmitChatTurn(userId: string, messageId: string, expectedAttempt: number) {
   requireChatAgentRuntime();
-  const result = await regenerateChatTurn(userId, messageId);
-  const admission = await attemptChatAgentRunAdmission(result.snapshot, fetch, { mode: "inline" });
-  return publicRetry(result, admission.admitted);
+  const result = await regenerateChatTurn(userId, messageId, expectedAttempt);
+  return admitRevision(userId, result);
 }
 
 export async function cancelAdmittedChatTurn(
@@ -259,6 +265,7 @@ export async function attemptChatAgentRunAdmission(
     }, { entitlements: options.entitlements });
     const body = JSON.stringify(snapshot);
     let response: Response;
+    let receipt: string;
     try {
       response = await fetchImpl(`${base}${ADMISSION_PATH}`, {
         method: "POST",
@@ -269,6 +276,9 @@ export async function attemptChatAgentRunAdmission(
         body,
         signal: AbortSignal.timeout(mode === "inline" ? INLINE_ADMISSION_TIMEOUT_MS : DISPATCH_ADMISSION_TIMEOUT_MS),
       });
+      // Headers alone do not acknowledge admission. A stalled body must
+      // trip the same circuit, while malformed JSON is a protocol rejection.
+      receipt = response.ok ? await response.text() : "";
     } catch (error) {
       recordAdmissionTransport(false);
       throw new AdmissionTransportError(error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)
@@ -276,9 +286,10 @@ export async function attemptChatAgentRunAdmission(
         : `Chat AgentRun admission transport failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(`Chat AgentRun admission failed with HTTP ${response.status}`);
     }
-    const ack = chatAgentRunAdmissionAckSchema.parse(await response.json());
+    const ack = chatAgentRunAdmissionAckSchema.parse(JSON.parse(receipt));
     if (ack.turnId !== snapshot.turnId || ack.attempt !== snapshot.attempt) {
       throw new Error("Chat AgentRun admission ACK belongs to another attempt");
     }
@@ -384,16 +395,23 @@ export async function dispatchPendingChatAgentRuns(
       session: { status: "active" },
     },
     orderBy: [{ admissionNextRunAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    select: { id: true },
+    select: { id: true, attempt: true, admissionAttempts: true },
     take: batch,
   });
   let admitted = 0;
-  for (const row of rows) {
-    if (signal?.aborted) break;
-    const result = await attemptPersistedChatAgentRunAdmission(row.id);
-    if (result.admitted) admitted += 1;
-  }
-  return { admitted, pending: rows.length - admitted, expired };
+  let invalid = 0;
+  const queue = rows.values();
+  await Promise.all(Array.from({ length: Math.min(DISPATCH_CONCURRENCY, rows.length) }, async () => {
+    // The Turn ledger allows only one executable reply per conversation.
+    // Each worker takes a distinct row and finishes its lease even on drain.
+    for (const row of queue) {
+      if (signal?.aborted) break;
+      const result = await attemptPersistedChatAgentRunAdmission(row);
+      if (result.admitted) admitted += 1;
+      if (result.expired) invalid += 1;
+    }
+  }));
+  return { admitted, pending: rows.length - admitted - invalid, expired: expired + invalid };
 }
 
 function pendingAdmissionCutoff(now: Date): Date {
@@ -514,18 +532,22 @@ export async function reclaimStalledChatAgentRuns(
 }
 
 async function attemptPersistedChatAgentRunAdmission(
-  turnId: string,
-): Promise<AgentRunAdmissionResult> {
+  due: { id: string; attempt: number; admissionAttempts: number },
+): Promise<AgentRunAdmissionResult & { expired?: boolean }> {
+  const turnId = due.id;
   let snapshot: ChatExecutionSnapshot;
   try {
     snapshot = await executionSnapshot(turnId);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "invalid frozen execution snapshot";
+    // A stale scan may neither back off a replacement nor count the same
+    // snapshot failure twice if another dispatcher has already claimed it.
+    const where = { ...due, assistantStatus: "pending", admissionNextRunAt: { lte: new Date() } };
     if (!isPermanentSnapshotFailure(error)) {
       // A lock timeout or connection reset says nothing about the snapshot.
       // Back off without counting it; the pending TTL still bounds the Turn.
       await prisma.chatTurn.updateMany({
-        where: { id: turnId, assistantStatus: "pending" },
+        where,
         data: { admissionNextRunAt: new Date(Date.now() + admissionBackoffMs(2)), admissionLastError: { message: reason, kind: "snapshot_unavailable" } },
       }).catch(() => undefined);
       logger.warn({ err: error, turnId }, "pending Chat Turn snapshot temporarily unavailable");
@@ -535,7 +557,7 @@ async function attemptPersistedChatAgentRunAdmission(
     // admission batch, and cannot retry forever either: after a bounded number
     // of dispatcher passes it takes the same exit as an expired pending Turn.
     const marked = await prisma.chatTurn.updateManyAndReturn({
-      where: { id: turnId, assistantStatus: "pending" },
+      where,
       data: {
         admissionAttempts: { increment: 1 },
         admissionNextRunAt: new Date(Date.now() + admissionBackoffMs(3)),
@@ -550,11 +572,15 @@ async function attemptPersistedChatAgentRunAdmission(
           logger.error({ err, turnId }, "failed to expire pending Chat Turn with an invalid snapshot");
           return null;
         });
-      if (result?.expired) reportAdmissionExpiry(result);
+      if (result?.expired) {
+        reportAdmissionExpiry(result);
+        return { admitted: false, expired: true, reason };
+      }
     }
     logger.warn({ turnId, reason }, "skipping invalid pending Chat Turn snapshot");
     return { admitted: false, reason };
   }
+  if (snapshot.attempt !== due.attempt) return { admitted: false, reason: "Turn was revised during dispatch" };
   return attemptChatAgentRunAdmission(snapshot);
 }
 
@@ -562,18 +588,38 @@ function admissionBackoffMs(attempts: number): number {
   return Math.min(5 * 60_000, 1_000 * 2 ** Math.min(8, Math.max(0, attempts - 1)));
 }
 
-function publicRetry(result: {
+async function admitRevision(userId: string, result: {
   assistantMessageId: string;
   attempt: number;
   status: string;
   streamUrl: string | null;
+  snapshot: ChatExecutionSnapshot | null;
   safety?: { layer: "input"; policyCode?: string };
-}, admitted: boolean) {
+}) {
+  const { assistantMessageId, attempt, snapshot } = result;
+  let status = result.status;
+  if (snapshot) {
+    const admission = await attemptChatAgentRunAdmission(snapshot, fetch, { mode: "inline" });
+    if (admission.admitted) {
+      status = "generating";
+    } else {
+      // Main may have committed before the ACK. Unlike a send replay, a
+      // revision receipt must never describe another tab's later attempt.
+      const current = await prisma.chatTurn.findFirst({
+        where: { id: snapshot.turnId, assistantMessageId, attempt, session: { userId } },
+        select: { assistantStatus: true },
+      });
+      if (!current) throw Errors.versionConflict("This reply changed. Refresh to see the latest conversation.", {
+        reason: "version_mismatch",
+      });
+      status = current.assistantStatus;
+    }
+  }
   return {
-    assistantMessageId: result.assistantMessageId,
-    attempt: result.attempt,
-    status: admitted && result.status === "pending" ? "generating" as const : result.status,
-    streamUrl: result.streamUrl,
+    assistantMessageId,
+    attempt,
+    status,
+    streamUrl: ACTIVE_ASSISTANT_STATES.includes(status) ? result.streamUrl : null,
     ...(result.safety ? { safety: result.safety } : {}),
   };
 }
@@ -588,5 +634,6 @@ async function cancelAdmittedAttempt(
     headers: internalChatHeaders(),
     signal: AbortSignal.timeout(DISPATCH_ADMISSION_TIMEOUT_MS),
   });
+  void response.body?.cancel().catch(() => undefined);
   if (!response.ok) throw new Error(`late AgentRun cancellation returned ${response.status}`);
 }

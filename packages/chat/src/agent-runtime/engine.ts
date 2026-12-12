@@ -42,6 +42,7 @@ import {
   extractMediaRoutingHint,
   mediaAttachmentId,
   mediaExtractionMessages,
+  mediaSearchPreview,
   parseMediaSearchReply,
   parseMediaTextRequests,
   verifyMediaTextExcerpts,
@@ -57,6 +58,7 @@ export interface CompanionEngineOptions {
   adapter(profile: PreparedTurnProfile, policy: {
     maxInputTokens: number;
     observeRequest?(evidence: CompanionModelRequestEvidence): void;
+    observeTiming?: OpenAiCompatibleAdapterOptions["observeTiming"];
     observeUsage(usage: TokenUsage | undefined, request: CompanionModelRequestEvidence): void;
     samplingTemperature?: number;
     responseFormat?: OpenAiCompatibleAdapterOptions["responseFormat"];
@@ -80,6 +82,7 @@ export interface CompanionEngineOptions {
   replyCues?: boolean;
 }
 export interface CompanionRuntimePort {
+  observeTiming?: OpenAiCompatibleAdapterOptions["observeTiming"];
   emit(event: CompanionEvent): Promise<void> | void;
   executeTool(call: CompanionToolCall, signal?: AbortSignal): Promise<CompanionToolResult>;
   commit(candidate: CompanionTerminalCandidate, signal?: AbortSignal): Promise<CompanionCommitAck>;
@@ -496,6 +499,8 @@ interface AttemptState {
   independentTextExcerpts?: unknown;
   /** Verified availability receipt from a read-only media search. */
   searchReply?: MediaSearchObservation;
+  /** Localized preview built exclusively from the verified receipt. */
+  searchPreview?: string;
 }
 
 /** Output of workspace preparation. */
@@ -524,7 +529,7 @@ interface ConversationStage {
   searchPath: string;
   purpose?: "media_body";
   executionEvidence?: readonly PreparedTurnMessage[];
-  streamText?: boolean;
+  searchFeedback?: string;
 }
 
 /** Shared by the native loop and the media body loop. */
@@ -810,6 +815,7 @@ class CompanionAttempt {
     const bridge = new ToolBridge(this.port.executeTool, event, invocation.preparedTurn.imageActionMode);
     const requestPolicy: RequestPolicy = {
       maxInputTokens: invocation.preparedTurn.budget.maxInputTokens,
+      observeTiming: this.port.observeTiming,
       observeRequest: evidence => event({ type: "model_request_started", request: {
         ...evidence, provider: invocation.preparedTurn.profile.provider,
         model: invocation.preparedTurn.profile.model, usage: null,
@@ -873,6 +879,13 @@ class CompanionAttempt {
     return { invocation: staged, seed, pinned: [...seed.filter(message => message.sourceKind === "plugin"), stageCurrent], current: stageCurrent, systemPrompt };
   }
 
+  private replaceStreamText(next: string) {
+    if (this.state.currentText === next) return;
+    if (this.state.currentText) void this.event({ type: "text_reset" });
+    this.state.currentText = next;
+    if (next) void this.event({ type: "text_delta", delta: next });
+  }
+
   private runConversation(native: NativeContext, stage: ConversationStage) {
     const { invocation, mode, state, event } = this;
     const { options } = this.deps;
@@ -886,9 +899,14 @@ class CompanionAttempt {
       },
       signal, assertContinuation: this.assertContinuation,
       text: delta => {
-        if (stage.streamText ?? !bufferText) { state.currentText += delta; void event({ type: "text_delta", delta }); }
+        if (bufferText && stage.purpose !== "media_body") return;
+        if (stage.searchFeedback && state.currentText === stage.searchFeedback) delta = `\n\n${delta}`;
+        state.currentText += delta;
+        void event({ type: "text_delta", delta });
       },
-      reset: () => { if (state.currentText) { state.currentText = ""; void event({ type: "text_reset" }); } },
+      // Pi can withdraw a draft before a read-only lookup. Main's stock
+      // receipt still holds across those generations.
+      reset: () => this.replaceStreamText(stage.searchFeedback ?? ""),
       compaction: (outcome, durationMs) => { void event({ type: "igrep_observation", operation: "compaction", outcome, durationMs, ...(outcome === "hit" ? { resultCount: 1 } : {}) }); },
       tools: conversation => {
         const retrieval = createIgrepTools({ cli: options.igrep, workspace: memoryWorkspacePath, knowledgePath, searchPath: stage.searchPath, mode, run: options.runIgrep,
@@ -926,7 +944,7 @@ class CompanionAttempt {
           ...stage.invocation.preparedTurn.tools.map(tool => ({ ...tool, parameters: tool.parameters as ToolRegistration["parameters"], replay: "unsafe" as const, executionMode: "sequential" as const,
             async execute(args, api, context) {
               if (bridge.callCount > 0) throw new Error("only one media action may execute per Turn");
-              const { independentTextRequest, independentTextExcerpts, toolArgs } = extractMediaRoutingHint(args as Record<string, unknown>);
+              const { independentTextRequest, independentTextExcerpts, statusLanguage, toolArgs } = extractMediaRoutingHint(args as Record<string, unknown>);
               if (independentTextRequest !== undefined) state.independentTextRequestHint = independentTextRequest;
               if (independentTextExcerpts !== undefined) state.independentTextExcerpts = independentTextExcerpts;
               const call = companionToolCallSchema.parse({ attemptId: invocation.attemptId, callId: api.callId, name: tool.name, effectScope: "turn_action",
@@ -939,6 +957,7 @@ class CompanionAttempt {
                 const receipt = requestCharacterMediaResultSchema.parse(result.output);
                 if (receipt.status === "available" || receipt.status === "no_match" || receipt.status === "unavailable") {
                   state.searchReply = { kind: receipt.kind, outcome: receipt.status };
+                  state.searchPreview = mediaSearchPreview(statusLanguage, receipt.status);
                 }
               }
               return { ...(result.outcome !== "succeeded" ? { isError: true } : {}),
@@ -960,7 +979,7 @@ class CompanionAttempt {
   private async resolveMedia(native: NativeContext): Promise<ResolvedReply> {
     const { invocation, state, event } = this;
     const { options, cues, priorityGate } = this.deps;
-    const { bridge, completed, requestPolicy, maxSteps, retrievalEvidence } = native;
+    const { bridge, completed, requestPolicy, maxSteps } = native;
     const { recovered, current, knowledgePath } = native.prepared;
     const reply: ResolvedReply = {
       latestAssistant: completed?.message,
@@ -977,6 +996,9 @@ class CompanionAttempt {
       reply.mediaResponse = { version: 1, attachmentId: recovered.attachmentId };
     } else if (searchReply) {
       evidence = { searchedExistingMedia: searchReply };
+      // The hint can localize a fact but cannot resolve conditional tasks.
+      // Always check the entire message against the actual lookup outcome.
+      if (state.searchPreview) this.replaceStreamText(state.searchPreview);
     } else {
       const [action] = await bridge.mediaActions(this.signal);
       const confirmedId = action && mediaAttachmentId(action.result);
@@ -1028,6 +1050,7 @@ class CompanionAttempt {
       const { requests, feedback } = searchReply
         ? parseMediaSearchReply(extractedText, current.content, searchReply.outcome)
         : { requests: parseMediaTextRequests(extractedText, current.content), feedback: undefined };
+      if (feedback) this.replaceStreamText(feedback);
       if (requests.excerptCount === 0) reply.bodyText = feedback ?? "";
       else await this.answerIndependentText(native, reply, requests, feedback);
     }
@@ -1057,7 +1080,7 @@ class CompanionAttempt {
       ...(cues.needsFactualSampling(body.current.content) ? { samplingTemperature: Math.min(invocation.preparedTurn.profile.sampling.temperature, 0.2) } : {}),
     });
     const replied = await this.runConversation(native, { ...body, executionEvidence, adapter: reply.replyAdapter,
-      purpose: "media_body", maxSteps: maxSteps - reply.steps, searchPath: bodySource, streamText: feedback === undefined });
+      purpose: "media_body", maxSteps: maxSteps - reply.steps, searchPath: bodySource, searchFeedback: feedback });
     state.modelStopReason = replied.message.stopReason;
     reply.steps += replied.steps;
     reply.latestAssistant = replied.message;
@@ -1103,6 +1126,7 @@ class CompanionAttempt {
   /** Publish cancellation or a classified, content-free failure. */
   private async fail(error: unknown): Promise<void> {
     const { invocation, state, active, event } = this;
+    if (state.searchReply && state.terminalValidationCode === "media_response_incomplete") this.replaceStreamText("");
     await this.events.drain();
     this.events.assertDelivery();
     const lastRequest = state.modelRequests.at(-1);

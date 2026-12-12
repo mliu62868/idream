@@ -75,6 +75,54 @@ async function drain(adapter: OpenAiCompatibleAdapter): Promise<void> {
 }
 
 describe("OpenAI-compatible Pi adapter", () => {
+  it("times model progress and nonblank content separately from journaling and role frames", async () => {
+    vi.useFakeTimers();
+    const observeTiming = vi.fn();
+    const fetchResponse = async () => new Response(new ReadableStream({
+      start(controller) {
+        const frames = [{ role: "assistant" }, { reasoning_content: "private" }, { content: " " }, { content: "Hello" }];
+        frames.forEach((delta, index) => setTimeout(() => {
+          const last = index === frames.length - 1;
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: last ? "stop" : null }] })}\n\n`));
+          if (last) controller.close();
+        }, 10 * (index + 1)));
+      },
+    }));
+    const adapter = adapterFor("https://provider.example/v1", async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return fetchResponse();
+    }, { observeRequest: () => new Promise(resolve => setTimeout(resolve, 100)), observeTiming });
+    try {
+      const running = drain(adapter);
+      await vi.advanceTimersByTimeAsync(150);
+      await running;
+      expect(observeTiming).toHaveBeenCalledExactlyOnceWith({
+        purpose: "reply", usage: null, startedAt: 100, ms: 45, headersMs: 5, firstTokenMs: 25, firstTextMs: 45,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("distinguishes an HTTP response without a token from a failed connection", async () => {
+    vi.useFakeTimers();
+    const observeTiming = vi.fn();
+    const adapter = adapterFor("https://provider.example/v1", vi.fn()
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce(new Response("busy", { status: 503 })), { observeTiming });
+    try {
+      const running = adapter.stream([], { purpose: "media_extraction" }).result();
+      await vi.runAllTimersAsync();
+      expect((await running).stopReason).toBe("error");
+      expect(observeTiming.mock.calls.map(([timing]) => timing)).toEqual([
+        expect.objectContaining({ purpose: "media_extraction", headersMs: null, firstTokenMs: null, firstTextMs: null }),
+        expect.objectContaining({ purpose: "media_extraction", headersMs: 0, firstTokenMs: null, firstTextMs: null }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("starts the first-token timeout only after durable dispatch evidence is ready", async () => {
     vi.useFakeTimers();
     const gate = Promise.withResolvers<void>();
@@ -315,8 +363,14 @@ describe("OpenAI-compatible Pi adapter", () => {
   });
 
   it("bounds reading a stalled provider error body by the first-token deadline", async () => {
-    const adapter = adapterFor("https://provider.example/v1", async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { status: 400 }));
-    await expect(drain(adapter)).rejects.toMatchObject({ code: "MODEL_FIRST_TOKEN_TIMEOUT" });
+    vi.useFakeTimers();
+    const request = vi.fn(async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { status: 400 }));
+    const finished = drain(adapterFor("https://provider.example/v1", request)).catch(error => error);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await finished).toMatchObject({ code: "PROVIDER_HTTP_ERROR", status: 400 });
+      expect(request).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
 
   it("restores current Scene and request when overflow compaction retains only a tool tail", async () => {
@@ -415,7 +469,7 @@ describe("OpenAI-compatible Pi adapter", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("assembles fragmented native tool names before dispatch", async () => {
+  it.each([undefined, "fragmented-call"])("assembles fragmented native tool names with continuation id %s", async id => {
     let requests = 0;
     const adapter = adapterFor("https://provider.example/v1", async () => {
       requests += 1;
@@ -424,7 +478,7 @@ describe("OpenAI-compatible Pi adapter", () => {
           index: 0, id: "fragmented-call", function: { name: "generate_image_", arguments: '{"prompt":"A rainy ' },
         }] } }] })}\n\n`,
         `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{
-          index: 0, function: { name: "async", arguments: 'window portrait"}' },
+          index: 0, id, function: { name: "async", arguments: 'window portrait"}' },
         }] }, finish_reason: "tool_calls" }] })}\n\n`,
         "data: [DONE]\n\n",
       ].join(""));
@@ -1440,6 +1494,9 @@ describe("transient provider retry", () => {
 
   it.each([
     ["transport reset", () => { throw new TypeError("fetch failed"); }],
+    ["transport reset after headers", () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) { controller.error(new TypeError("socket closed")); },
+    }))],
     ["HTTP 503", () => new Response("busy", { status: 503 })],
     ["HTTP 502", () => new Response("bad gateway", { status: 502 })],
   ] as const)("retries a %s once before any stream progress and journals both requests", async (_label, fail) => {
@@ -1468,6 +1525,27 @@ describe("transient provider retry", () => {
     expect(terminal(events).stopReason).toBe("stop");
     expect(requests).toHaveLength(2);
     expect(receipts).toEqual([null, { inputTokens: 7, outputTokens: 2 }]);
+  });
+
+  it("does not replay a broken transport after a real delta", async () => {
+    const { adapter, requests, receiptEvidence } = observed(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'));
+      },
+      pull(controller) { controller.error(new TypeError("socket closed")); },
+    })));
+    await expect(collect(adapter)).rejects.toMatchObject({ code: "TRANSPORT" });
+    expect(requests).toHaveLength(1);
+    expect(receiptEvidence.map(evidence => evidence.retried ?? false)).toEqual([false]);
+  });
+
+  it("preserves a permanent HTTP error on a body reset", async () => {
+    const { adapter, requests, receipts } = observed(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(new TypeError("socket closed")); },
+    }), { status: 422 }));
+    await expect(collect(adapter)).rejects.toMatchObject({ code: "PROVIDER_HTTP_ERROR", status: 422 });
+    expect(requests).toHaveLength(1);
+    expect(receipts).toEqual([null]);
   });
 
   it("marks only the superseded request as retried so reply usage keeps the answer's receipt", async () => {

@@ -1533,9 +1533,8 @@ describe("bounded source-bound Scene projection", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("makes one request on provider failure and exposes unknown usage instead of inventing zero", async () => {
-    // A non-transient status: 429/5xx would earn one in-process adapter retry.
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ error: "rejected" }, { status: 400 }));
+  it.each([400, 429, 503])("makes one request on HTTP %i and exposes unknown usage instead of inventing zero", async status => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ error: "rejected" }, { status }));
     const result = await projectSceneForReply(input, { profile, apiKey: "secret", maxInputTokens: 4_000, signal: new AbortController().signal, fetch });
     expect(result.scene).toEqual({ ...input.previous, version: 5 });
     expect(result.evidence).toMatchObject({ status: "failed", requests: [expect.any(Object)], usage: null });

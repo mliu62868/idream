@@ -26,7 +26,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMPANION_PRODUCT_PROMPT_VERSION } from "@idream/shared";
 import type { ChatSceneState } from "@idream/shared/contracts";
-import { REQUEST_CHARACTER_MEDIA_TOOL, RESEND_SESSION_MEDIA_TOOL } from "@idream/shared/chat/media-library";
 import { buildContext } from "../../src/context.js";
 import { compilePreparedTurn, prepareCompanionTurn, type PreparedTurn } from "../../src/prepared-turn.js";
 import { projectLightweightScene } from "../../src/scene-light.js";
@@ -35,19 +34,18 @@ import { companionIgrepConfig, companionIgrepRoutes, createCompanionCompositionP
 import { CompanionEngine, type CompanionEngineOptions, type CompanionRuntimePort } from "../../src/agent-runtime/engine.js";
 import { sharedInferencePriorityGate } from "../../src/agent-runtime/execution-scheduler.js";
 import { igrepVersion } from "../../src/agent-runtime/igrep.js";
-import { OpenAiCompatibleAdapter } from "../../src/agent-runtime/openai-adapter.js";
+import { mediaAttachmentId } from "../../src/agent-runtime/media-response.js";
+import { OpenAiCompatibleAdapter, type ModelRequestTiming } from "../../src/agent-runtime/openai-adapter.js";
 import { formatCompanionMessages, messageText } from "../../src/agent-runtime/pi-context.js";
 import { AttemptWorkspaceStore } from "../../src/agent-runtime/workspace.js";
 import {
   companionInvocationSchema,
   type CompanionInvocation,
-  type CompanionModelRequestEvidence,
   type CompanionTerminalCandidate,
-  type CompanionToolCall,
-  type CompanionToolResult,
 } from "../../src/agent-runtime/contracts.js";
-import { runChecks, type Checks } from "./checks.js";
-import { buildSnapshots, type PersonaFixture, type SceneFixture, type TurnFixture } from "./fixture.js";
+import { runChecks, type Checks, type ReplyObservation } from "./checks.js";
+import { buildSnapshots, stubMainTool, type PersonaFixture, type SceneFixture, type TurnFixture } from "./fixture.js";
+import { latencyStats, outsideRequestsMs, ReplyTiming, requestsByPurpose, type RequestRow } from "./timing.js";
 
 // ---------------------------------------------------------------- arguments
 const BOOLEAN_FLAGS = new Set(["dry-run", "no-judge"]);
@@ -61,6 +59,10 @@ const dryRun = args.has("dry-run");
 const useJudge = !args.has("no-judge");
 const samples = Number(args.get("samples") ?? 1);
 const minPass = Number(args.get("min-pass") ?? 0.8);
+if (!Number.isSafeInteger(samples) || samples < 1 || !Number.isFinite(minPass) || minPass < 0 || minPass > 1) {
+  console.error("--samples must be a positive integer and --min-pass must be between 0 and 1");
+  process.exit(2);
+}
 const replyCues = (args.get("reply-cues") ?? "on") as "on" | "off";
 if (replyCues !== "on" && replyCues !== "off") { console.error("--reply-cues must be on or off"); process.exit(2); }
 // The production profile is read from process.env by resolvePolicy at compile
@@ -202,81 +204,50 @@ async function compile(item: TurnFixture & { id: string }, now: Date) {
 // ---------------------------------------------------------------- fake Main
 type Compiled = Awaited<ReturnType<typeof compile>>;
 
-function stubMainTool(call: CompanionToolCall, item: TurnFixture): CompanionToolResult {
-  const base = { attemptId: call.attemptId, callId: call.callId, name: call.name };
-  const args = call.arguments as Record<string, unknown>;
-  const attachmentId = `eval-card-${call.callId}`.slice(0, 160);
-  if (call.name === REQUEST_CHARACTER_MEDIA_TOOL) {
-    const kind = args.kind === "video" ? "video" : "image";
-    if (args.mode === "availability" || args.mode === "existing_only") {
-      return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "available", kind, costDreamcoins: 0 } };
-    }
-    // Paid authorization starts generation; otherwise Main persists a price quote.
-    if (item.media?.imageActionMode === "paid" && kind === "image") {
-      return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "accepted", attachmentId, kind,
-        generationJobId: `eval-job-${call.callId}`.slice(0, 160), mediaAssetId: null, costDreamcoins: 5 } };
-    }
-    return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "awaiting_confirmation",
-      confirmationKind: "paid_media_quote", attachmentId, kind, generationJobId: null, mediaAssetId: null, costDreamcoins: kind === "video" ? 30 : 5 } };
-  }
-  if (call.name === RESEND_SESSION_MEDIA_TOOL) {
-    const media = item.media?.recentMedia?.find(entry => entry.mediaAssetId === args.previousMediaAssetId);
-    if (!media) return { ...base, outcome: "failed", error: { code: "media_not_found", message: "That earlier media item is not in this conversation.", retryable: false } };
-    return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "completed", attachmentId, kind: media.kind,
-      mediaAssetId: media.mediaAssetId, generationJobId: null, costDreamcoins: 0, source: "previous_media", description: media.description } };
-  }
-  // edit_last_image: Main persists an unpaid edit draft awaiting area confirmation.
-  return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "awaiting_confirmation", attachmentId,
-    generationJobId: null, mediaAssetId: null, costDreamcoins: 0 } };
-}
-
-type RequestRow = { purpose: string; ms: number; usage: CompanionModelRequestEvidence["usage"] | null };
-type Execution = {
+type Execution = ReturnType<ReplyTiming["result"]> & {
   text: string;
   committed: boolean;
   failure?: string;
-  toolCalls: Array<{ name: string; arguments: unknown; outcome: string }>;
+  toolCalls: ReplyObservation["toolCalls"];
   requests: RequestRow[];
-  firstTextMs: number | null;
   totalMs: number;
   mediaAttachment: boolean;
+  mediaAttachmentId: string | null;
   /** igrep/session lookups the agent chose (operation:outcome), in order. */
   lookups?: string[];
 };
 
 async function execute(compiled: Compiled, item: TurnFixture): Promise<Execution> {
-  const started = Date.now();
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
+  const replyTiming = new ReplyTiming();
   const requests: RequestRow[] = [];
+  const observeTiming = ({ startedAt, ...timing }: ModelRequestTiming) => {
+    requests.push({ ...timing, startMs: Math.round(startedAt - started) });
+  };
   const toolCalls: Execution["toolCalls"] = [];
   if (executor === "direct-adapter") {
     const prepared = compiled.invocation.preparedTurn;
     const system = prepared.messages.find(message => message.role === "system")?.content ?? "";
     const rest = prepared.messages.filter(message => message.role !== "system");
     const pinned = rest.filter(message => message.sourceKind === "plugin" || message.sourceKind === "current_user");
-    let requestStarted = 0;
     const adapter = new OpenAiCompatibleAdapter({
       profile: prepared.profile, apiKey: config?.modelProfile.apiKey ?? "", maxInputTokens: prepared.budget.maxInputTokens,
-      observeRequest: () => { requestStarted = Date.now(); },
-      observeUsage: (usage) => { requests.push({ purpose: "reply", ms: Date.now() - requestStarted, usage: usage ?? null }); },
+      observeTiming,
     });
     const message = await adapter.stream(formatCompanionMessages(rest, pinned, system, [], compiled.invocation.characterId)).result();
     return { text: messageText(message).trim(), committed: message.stopReason === "stop", ...(message.stopReason !== "stop" ? { failure: `stop:${message.stopReason}` } : {}),
-      toolCalls, requests, firstTextMs: null, totalMs: Date.now() - started, mediaAttachment: false };
+      toolCalls, requests, ...replyTiming.result(), totalMs: elapsed(), mediaAttachment: false, mediaAttachmentId: null };
   }
   let candidate: CompanionTerminalCandidate | undefined;
   let streamed = "";
-  let firstTextMs: number | null = null;
   let failure: string | undefined;
-  const pending: number[] = [];
   const lookups: string[] = [];
   const port: CompanionRuntimePort = {
+    observeTiming,
     emit: (event) => {
-      if (event.type === "model_request_started") pending.push(Date.now());
-      if (event.type === "model_request") {
-        const at = pending.shift();
-        requests.push({ purpose: event.request.purpose ?? "reply", ms: at ? Date.now() - at : 0, usage: event.request.usage });
-      }
-      if (event.type === "text_delta") { firstTextMs ??= Date.now() - started; streamed += event.delta; }
+      if (event.type === "text_delta" || event.type === "text_reset" || event.type === "tool_finished") replyTiming.observe(event, elapsed());
+      if (event.type === "text_delta") streamed += event.delta;
       if (event.type === "text_reset") streamed = "";
       if (event.type === "igrep_observation") lookups.push(`${event.operation}:${event.outcome}`);
       if (event.type === "failed") failure = `${event.error.code}${event.error.retryable ? " (retryable)" : ""}`;
@@ -284,7 +255,10 @@ async function execute(compiled: Compiled, item: TurnFixture): Promise<Execution
     },
     executeTool: async (call) => {
       const result = stubMainTool(call, item);
-      toolCalls.push({ name: call.name, arguments: call.arguments, outcome: result.outcome });
+      const output = result.outcome === "succeeded" ? result.output : null;
+      const status = output && typeof output === "object" && !Array.isArray(output) ? output.status : undefined;
+      toolCalls.push({ name: call.name, arguments: call.arguments, outcome: result.outcome,
+        status: typeof status === "string" ? status : undefined, attachmentId: mediaAttachmentId(result) });
       return result;
     },
     commit: async (value) => {
@@ -296,7 +270,8 @@ async function execute(compiled: Compiled, item: TurnFixture): Promise<Execution
   catch (error) { failure ??= `throw:${error instanceof Error ? error.name : typeof error}`; }
   return {
     text: (candidate?.content ?? streamed).trim(), committed: Boolean(candidate), ...(failure ? { failure } : {}),
-    toolCalls, requests, firstTextMs, totalMs: Date.now() - started, mediaAttachment: Boolean(candidate?.mediaResponse), lookups,
+    toolCalls, requests, ...replyTiming.result(), totalMs: elapsed(), mediaAttachment: Boolean(candidate?.mediaResponse),
+    mediaAttachmentId: candidate?.mediaResponse?.attachmentId ?? null, lookups,
   };
 }
 
@@ -375,18 +350,25 @@ function scoreScene(expect: SceneExpect, previous: ChatSceneState, next: ChatSce
 // stored judge labels costs no model calls and keeps the original evidence.
 if (args.has("rescore")) {
   const input = resolve(args.get("rescore")!);
-  const byId = new Map(companionCases.map(item => [item.id, item]));
+  const byId = new Map(runCompanionCases.map(item => [item.id, item]));
   const rescored: Array<{ id: string; category: string; pass: boolean; why: string[]; before: boolean }> = [];
   for (const line of readFileSync(input, "utf8").split("\n").filter(Boolean)) {
     const row = JSON.parse(line) as Record<string, unknown>;
     const item = byId.get(String(row.id));
     if (!item || row.kind === "scene" || row.category === "scene") continue;
     const committed = row.committed === true;
+    const reasons = Array.isArray(row.why) ? row.why.filter((why): why is string => typeof why === "string") : [];
     const deterministic = committed
-      ? runChecks(item.checks ?? {}, { text: String(row.reply ?? ""), toolCalls: (row.toolCalls ?? []) as Array<{ name: string; arguments: unknown }> })
-      : (row.why as string[]).filter(reason => !reason.startsWith("judge"));
+      ? runChecks(item.checks ?? {}, {
+          text: String(row.reply ?? ""), toolCalls: (row.toolCalls ?? []) as ReplyObservation["toolCalls"],
+          mediaAttachment: typeof row.mediaAttachment === "boolean" ? row.mediaAttachment : undefined,
+          mediaAttachmentId: typeof row.mediaAttachmentId === "string" || row.mediaAttachmentId === null ? row.mediaAttachmentId : undefined,
+        })
+      : reasons.filter(reason => !reason.startsWith("judge"));
+    // A compiled fixture can have pass=true and no failures, but has no reply.
+    if (!committed && !deterministic.length) deterministic.push(row.dryRun ? "dry run: no reply" : "no committed reply");
     const labels = row.labels as Record<string, unknown> | undefined;
-    const judged = labels ? judgeVerdict(item, labels) : (row.why as string[]).filter(reason => reason.startsWith("judge"));
+    const judged = labels ? judgeVerdict(item, labels) : reasons.filter(reason => reason.startsWith("judge"));
     const why = [...deterministic, ...judged];
     rescored.push({ id: item.id, category: item.category, pass: why.length === 0, why, before: row.pass === true });
   }
@@ -403,7 +385,8 @@ if (args.has("rescore")) {
   console.log(JSON.stringify(output, null, 2));
   await engine.shutdown();
   rmSync(scratchRoot, { recursive: true, force: true });
-  process.exit(0);
+  if (!rescored.length) { console.error("No matching companion results to rescore"); process.exit(2); }
+  process.exit(output.pass >= minPass ? 0 : 1);
 }
 
 // ---------------------------------------------------------------- run
@@ -421,7 +404,9 @@ const runMeta = {
   compositionDigest: { private: plan("private").digest, normal: plan("normal").digest },
   igrepVersion: resolvedIgrep, replyCues, samples,
 };
-type Row = Record<string, unknown> & { id: string; category: string; pass: boolean; why: string[] };
+type Row = Record<string, unknown> & Partial<Pick<Execution, "requests" | "totalMs" | "firstTextMs" | "firstResponseMs">> & {
+  id: string; category: string; pass: boolean; why: string[]; outsideRequestsMs?: number | null; latencyMs?: number;
+};
 const rows: Row[] = [];
 const write = (row: Row) => { rows.push(row); appendFileSync(outPath, `${JSON.stringify({ ...runMeta, ...row })}\n`); };
 console.error(`companion eval: target=${targetModel} judge=${useJudge && !dryRun ? judge.model : "off"} executor=${executor} igrep=${resolvedIgrep ?? "missing"} prompt=${COMPANION_PRODUCT_PROMPT_VERSION} cues=${replyCues} cases=${runCompanionCases.length}+${runSceneCases.length} samples=${samples}${dryRun ? " DRY-RUN" : ""}`);
@@ -461,7 +446,10 @@ for (const item of runCompanionCases) {
     }), { inputTokens: 0, outputTokens: 0 });
     write({ ...base, pass: why.length === 0, deterministicPass: deterministic.length === 0, why, labels, reply: reply.text,
       committed: reply.committed, failure: reply.failure, toolCalls: reply.toolCalls, mediaAttachment: reply.mediaAttachment,
-      requests: reply.requests, lookups: reply.lookups ?? [], usage, firstTextMs: reply.firstTextMs, totalMs: reply.totalMs, prompt: promptFacts });
+      mediaAttachmentId: reply.mediaAttachmentId,
+      requests: reply.requests, lookups: reply.lookups ?? [], usage, firstTextMs: reply.firstTextMs,
+      firstAttachmentMs: reply.firstAttachmentMs, firstResponseMs: reply.firstResponseMs, totalMs: reply.totalMs,
+      outsideRequestsMs: outsideRequestsMs(reply.totalMs, reply.requests), prompt: promptFacts });
     console.error(`${why.length === 0 ? "PASS" : "FAIL"} ${item.id}#${sample} ${reply.totalMs}ms req=${reply.requests.map(r => r.purpose).join("+")} ${why.join("; ")}`);
   }
 }
@@ -517,17 +505,9 @@ for (const item of runSceneCases) {
 // ---------------------------------------------------------------- report
 const pct = (value: number) => `${(value * 100).toFixed(0)}%`;
 const rate = (items: Row[]) => items.length ? items.filter(row => row.pass).length / items.length : 0;
-const quantile = (values: number[], q: number) => {
-  if (!values.length) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]!;
-};
 const companionRows = rows.filter(row => row.kind !== "scene" && row.category !== "scene");
 const sceneRows = rows.filter(row => row.category === "scene");
 const categories = [...new Set(companionRows.map(row => row.category))];
-const totals = companionRows.map(row => row.totalMs).filter((value): value is number => typeof value === "number");
-const firstText = companionRows.map(row => row.firstTextMs).filter((value): value is number => typeof value === "number");
-const sceneLatency = sceneRows.map(row => row.latencyMs).filter((value): value is number => typeof value === "number");
 const sceneFieldResults = sceneRows.flatMap(row => Object.values((row.fields ?? {}) as Record<string, boolean>));
 const finishedAt = new Date();
 const summary = {
@@ -540,16 +520,22 @@ const summary = {
       const items = companionRows.filter(row => row.category === category);
       return [category, { pass: rate(items), passed: items.filter(row => row.pass).length, total: items.length }];
     })),
-    latencyMs: { p50: quantile(totals, 0.5), p90: quantile(totals, 0.9), max: quantile(totals, 1) },
-    firstTextMs: { p50: quantile(firstText, 0.5), p90: quantile(firstText, 0.9) },
+    latencyMs: latencyStats(companionRows.map(row => row.totalMs)),
+    firstTextMs: latencyStats(companionRows.map(row => row.firstTextMs)),
+    firstResponseMs: latencyStats(companionRows.map(row => row.firstResponseMs)),
+    outsideRequestsMs: latencyStats(companionRows.map(row => row.outsideRequestsMs)),
+    requestsByPurpose: requestsByPurpose(companionRows.flatMap(row => row.requests ?? [])),
   },
   scene: sceneRows.length ? {
     casePass: rate(sceneRows), passed: sceneRows.filter(row => row.pass).length, total: sceneRows.length,
     fieldAccuracy: sceneFieldResults.length ? sceneFieldResults.filter(Boolean).length / sceneFieldResults.length : null,
     degraded: sceneRows.filter(row => row.degraded).length,
-    latencyMs: { p50: quantile(sceneLatency, 0.5), p90: quantile(sceneLatency, 0.9), max: quantile(sceneLatency, 1) },
+    latencyMs: latencyStats(sceneRows.map(row => row.latencyMs)),
   } : null,
 };
+const percentiles = ({ p50, p90, count }: ReturnType<typeof latencyStats>) =>
+  count ? `${p50} / ${p90} (n=${count})` : "-";
+const requestGroups = Object.entries(summary.companion.requestsByPurpose);
 const report = [
   `# Companion eval — ${targetModel}${dryRun ? " (dry-run)" : ""}`,
   "",
@@ -557,12 +543,26 @@ const report = [
   `judge: ${summary.judge?.model ?? "off"} · samples/case: ${samples} · ${startedAt.toISOString()} → ${finishedAt.toISOString()}`,
   "",
   `- companion pass: **${pct(summary.companion.pass)}** (${summary.companion.passed}/${summary.companion.total}); deterministic-only ${pct(summary.companion.deterministicPass)}`,
-  `- latency p50/p90/max: ${summary.companion.latencyMs.p50 ?? "-"} / ${summary.companion.latencyMs.p90 ?? "-"} / ${summary.companion.latencyMs.max ?? "-"} ms; first text p50/p90: ${summary.companion.firstTextMs.p50 ?? "-"} / ${summary.companion.firstTextMs.p90 ?? "-"} ms`,
+  `- latency p50/p90/max: ${summary.companion.latencyMs.p50 ?? "-"} / ${summary.companion.latencyMs.p90 ?? "-"} / ${summary.companion.latencyMs.max ?? "-"} ms`,
+  `- engine first retained text p50/p90 in ms: ${percentiles(summary.companion.firstTextMs)}`,
+  `- engine first text or attachment p50/p90 in ms: ${percentiles(summary.companion.firstResponseMs)}`,
+  `- turn time outside observed requests p50/p90 in ms: ${percentiles(summary.companion.outsideRequestsMs)}`,
   ...(summary.scene ? [`- scene-light: case pass ${pct(summary.scene.casePass)} (${summary.scene.passed}/${summary.scene.total}), field accuracy ${summary.scene.fieldAccuracy === null ? "-" : pct(summary.scene.fieldAccuracy)}, degraded ${summary.scene.degraded}, latency p50/p90/max ${summary.scene.latencyMs.p50 ?? "-"} / ${summary.scene.latencyMs.p90 ?? "-"} / ${summary.scene.latencyMs.max ?? "-"} ms`] : []),
   "",
   "| category | pass |",
   "|---|---|",
   ...Object.entries(summary.companion.byCategory).map(([category, value]) => `| ${category} | ${pct(value.pass)} (${value.passed}/${value.total}) |`),
+  ...(requestGroups.length ? [
+    "",
+    "## Physical model requests",
+    "",
+    "Client timings in ms, p50 / p90 (sample count), linearly interpolated at (n − 1) × p. Provider queue time cannot be isolated.",
+    "",
+    "| Purpose | Calls | To headers | To first token | Headers to first token | First token to end | Total |",
+    "|---|---:|---:|---:|---:|---:|---:|",
+    ...requestGroups.map(([purpose, group]) =>
+      `| ${purpose} | ${group.count} | ${percentiles(group.headersMs)} | ${percentiles(group.firstTokenMs)} | ${percentiles(group.headersToFirstTokenMs)} | ${percentiles(group.afterFirstTokenMs)} | ${percentiles(group.totalMs)} |`),
+  ] : []),
   "",
   "## Failures",
   "",

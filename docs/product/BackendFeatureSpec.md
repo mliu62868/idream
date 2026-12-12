@@ -288,10 +288,13 @@ Browser Chat APIs enter Main. Main owns `RecentChat`、`ChatTurn`、`ChatTurnAtt
 | `GET` | `/api/v1/chat/sessions` | User | List user sessions |
 | `GET` | `/api/v1/chat/sessions/:id` | Owner | Session detail and messages |
 | `POST` | `/api/v1/chat/sessions/:id/messages` | Owner | Send message and stream/return assistant reply |
-| `POST` | `/api/v1/messages/:id/regenerate` | Owner | Regenerate assistant message |
-| `DELETE` | `/api/v1/messages/:id` | Owner | Delete message |
+| `POST` | `/api/v1/messages/:id/regenerate` | Owner | Regenerate the reply at the observed `{attempt}` |
+| `POST` | `/api/v1/messages/:id/versions/select` | Owner | Adopt a saved reply with `{ordinal, attempt}` |
+| `DELETE` | `/api/v1/messages/:id` | Owner | Delete the latest exchange at the confirmed `{attempt}` |
 | `POST` | `/api/v1/chat/sessions/:id/archive` | Owner | Archive session |
 | `DELETE` | `/api/v1/chat/sessions/:id` | Owner | Delete session |
+
+A stale attempt returns `409`. Legacy regenerate and delete requests without an attempt match only the original attempt (1). If a response is lost, read the session before deciding whether to change it again.
 
 Streaming can use SSE:
 

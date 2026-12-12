@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import { compileCharacterSoul } from "@idream/shared";
 import type { ChatAuthoritySnapshot } from "@idream/shared/bff";
 import { chatExecutionSnapshotSchema, type ChatExecutionSnapshot } from "@idream/shared/contracts";
+import { REQUEST_CHARACTER_MEDIA_TOOL, RESEND_SESSION_MEDIA_TOOL } from "@idream/shared/chat/media-library";
+import type { CompanionToolCall, CompanionToolResult } from "../../src/agent-runtime/contracts.js";
 
 export type PersonaFixture = {
   name: string;
@@ -53,6 +55,7 @@ export type TurnFixture = {
     /** Entitlement + Character image tool. Default false. */
     imageTool?: boolean;
     imageActionMode?: "chat" | "paid" | "library";
+    /** One eligible companion stock match per listed kind. No semantic retrieval in the fixture. */
     libraryKinds?: Array<"image" | "video">;
     hasRecentImageContext?: boolean;
     recentMedia?: NonNullable<ChatExecutionSnapshot["recentMedia"]>;
@@ -75,6 +78,8 @@ export function buildSnapshots(
   const userId = `eval-user-${id(caseId)}`;
   const characterId = (key: string) => `eval-character-${key}`;
   const sessionId = (key: string) => `eval-session-${id(caseId, key)}`;
+  const visualProfileId = turn.media?.libraryKinds?.length ? `eval-visual-${turn.persona}` : null;
+  const visualProfileVersion = visualProfileId ? 1 : null;
   const compiled = compileCharacterSoul({
     name: persona.name, age: persona.age, gender: persona.gender,
     characterPromise: persona.characterPromise,
@@ -132,8 +137,8 @@ export function buildSnapshots(
     characterId: characterId(turn.persona),
     characterContentVersionId: contentVersionId,
     characterReleaseId: null,
-    characterVisualProfileId: null,
-    characterVisualProfileVersion: null,
+    characterVisualProfileId: visualProfileId,
+    characterVisualProfileVersion: visualProfileVersion,
     memoryEnabled: turn.memoryEnabled ?? false,
     contextDirectives: directives,
     ...(turn.experience ? { experience: {
@@ -163,7 +168,7 @@ export function buildSnapshots(
     character: {
       characterId: characterId(turn.persona), creatorId: null, name: persona.name, age: persona.age,
       description: persona.characterPromise, systemPrompt: null, visibility: "public", status: "approved",
-      voiceId: null, visualProfileId: null, visualProfileVersion: null, identityPrompt: null,
+      voiceId: null, visualProfileId, visualProfileVersion, identityPrompt: null,
       imageToolEnabled: imageTool, mediaLibraryKinds: turn.media?.libraryKinds ?? [], deletedAt: null,
       contentVersion: {
         contentVersionId, characterId: characterId(turn.persona), version: 1,
@@ -176,4 +181,39 @@ export function buildSnapshots(
     },
   };
   return { snapshot, authority };
+}
+
+export function stubMainTool(call: CompanionToolCall, item: TurnFixture): CompanionToolResult {
+  const base = { attemptId: call.attemptId, callId: call.callId, name: call.name };
+  const attachmentId = `eval-card-${call.callId}`.slice(0, 160);
+  if (call.name === REQUEST_CHARACTER_MEDIA_TOOL) {
+    const { kind, mode, subject } = call.arguments;
+    const match = subject === "companion" && mode !== "force_new" && item.media?.libraryKinds?.includes(kind);
+    if (mode === "availability" || (!match && (mode === "existing_only" || kind === "video"))) {
+      return { ...base, outcome: "succeeded", output: {
+        accepted: true, duplicate: false, status: match ? "available" : "no_match", kind, costDreamcoins: 0,
+        ...(!match && kind === "video" && (mode === "auto" || mode === "force_new")
+          ? { suggestedAction: item.modelTier === "deluxe" ? "custom_video_quote" : "photo_instead" } : {}),
+      } };
+    }
+    if (!match && !item.media?.imageTool) {
+      return { ...base, outcome: "failed", error: { code: "forbidden", message: "Image generation is unavailable for this Chat", retryable: false } };
+    }
+    // Stock reservation has no generation job. A video always needs its own confirmation.
+    if (item.media?.imageActionMode === "paid" && kind === "image") {
+      return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "accepted", attachmentId, kind,
+        generationJobId: match ? null : `eval-job-${call.callId}`.slice(0, 160), mediaAssetId: null, costDreamcoins: 5 } };
+    }
+    return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "awaiting_confirmation",
+      confirmationKind: "paid_media_quote", attachmentId, kind, generationJobId: null, mediaAssetId: null, costDreamcoins: kind === "video" ? 30 : 5 } };
+  }
+  if (call.name === RESEND_SESSION_MEDIA_TOOL) {
+    const media = item.media?.recentMedia?.find(entry => entry.mediaAssetId === call.arguments.previousMediaAssetId);
+    if (!media) return { ...base, outcome: "failed", error: { code: "media_not_found", message: "That earlier media item is not in this conversation.", retryable: false } };
+    return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "completed", attachmentId, kind: media.kind,
+      mediaAssetId: media.mediaAssetId, generationJobId: null, costDreamcoins: 0, source: "previous_media", description: media.description } };
+  }
+  // edit_last_image: Main persists an unpaid edit draft awaiting area confirmation.
+  return { ...base, outcome: "succeeded", output: { accepted: true, duplicate: false, status: "awaiting_confirmation", attachmentId,
+    generationJobId: null, mediaAssetId: null, costDreamcoins: 0 } };
 }

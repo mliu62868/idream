@@ -1,10 +1,11 @@
 "use client";
 
-import { Check, ChevronLeft, ChevronRight, Loader2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Loader2, RefreshCw, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { RuntimeChatAttachment as ChatAttachment, RuntimeChatMessage as ChatMessage } from "@/lib/public-api-contracts";
 import type { GenerationQuoteAuthority } from "@/lib/generation-write-client";
 import { chatGenerationHref } from "@/lib/chat-generation-link";
+import { chatFailureCopy } from "@/lib/chat-failure-copy";
 import { chatStreamMessageIsInProgress } from "../chat-reply-delivery";
 import { isLocalChatMessageId } from "../chat-message-actions";
 import { ChatImageAttachmentCard } from "./ChatImageAttachmentCard";
@@ -28,7 +29,7 @@ export type ChatMessageHandlers = {
   readonly report: (messageId: string) => void;
   readonly remove: (messageId: string) => void;
   readonly cancelDelete: () => void;
-  readonly regenerate: (messageId: string) => void;
+  readonly regenerate: (messageId: string, attempt: number) => void;
   /** Make an earlier version of the latest reply current (observed attempt fences it). */
   readonly selectVersion: (messageId: string, ordinal: number, attempt: number) => void;
   readonly play: (messageId: string, text: string) => void;
@@ -98,6 +99,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   const isUser = message.role === "user";
   const replyInProgress = chatStreamMessageIsInProgress(message);
   const isEditing = editing !== null;
+  const unchanged = editing !== null && editing.content.trim() === editing.originalContent;
+  const retryOriginal = unchanged && message.status !== "blocked";
+  const editDisabled = !editing || editing.pending || !editing.content.trim() || (unchanged && message.status === "blocked");
   const showMessageActions = !isEditing && !replyInProgress && !isLocalChatMessageId(message.id);
   const versions = !isUser && canRegenerate && !replyInProgress && !isEditing ? message.replyVersions ?? [] : [];
   // Browsing versions is local; only "Use this reply" changes the conversation.
@@ -126,7 +130,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           className="space-y-2"
           onSubmit={(event) => {
             event.preventDefault();
-            handlers.saveEdit(false);
+            if (!editDisabled) handlers.saveEdit(false);
           }}
         >
           <label className="sr-only" htmlFor={`edit-${message.id}`}>
@@ -137,17 +141,19 @@ export const ChatMessageItem = memo(function ChatMessageItem({
             <button
               className="inline-flex h-9 items-center gap-2 rounded-full bg-[rgb(13,13,13)] px-3 text-[12px] font-black uppercase text-white disabled:opacity-50"
               data-testid="chat-save-edit"
-              disabled={editing.pending || !editing.content.trim()}
+              disabled={editDisabled}
               type="submit"
             >
               {editing.pending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : retryOriginal ? (
+                <RefreshCw className="h-3.5 w-3.5" />
               ) : (
                 <Check className="h-3.5 w-3.5" />
               )}
-              Save
+              {retryOriginal ? "Regenerate reply" : "Save"}
             </button>
-            {editing.content.trim() && editing.content.trim() !== editing.originalContent ? (
+            {editing.content.trim() && !unchanged ? (
               <button
                 aria-label="Save edit as paid image request"
                 className="inline-flex h-9 items-center gap-2 rounded-full bg-black/10 px-3 text-[12px] font-black text-[rgb(13,13,13)] disabled:opacity-50"
@@ -188,13 +194,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         </>
       ) : !isUser && !previewVersion && !message.content.trim() && !(message.attachments ?? []).length ? (
         <span aria-label="Assistant reply unavailable" role="status">
-          {message.status === "cancelled"
-            ? "Reply stopped."
-            : message.status === "failed" && replyFailureCode(message) === "admission_expired"
-              ? "This reply didn't start in time. Your message is saved — regenerate to try again."
-              : message.status === "failed" && message.replyInterrupted
-                ? "Reply interrupted. Your message is saved. Regenerate to try again."
-                : "Reply unavailable."}
+          {unavailableReplyText(message)}
         </span>
       ) : (
         <MessageText text={shownContent} />
@@ -245,7 +245,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           onDelete={canDelete ? () => handlers.remove(message.id) : undefined}
           deleteConfirm={canDelete && deleteConfirm}
           onCancelDelete={handlers.cancelDelete}
-          onRegenerate={canRegenerate ? () => handlers.regenerate(message.id) : undefined}
+          onRegenerate={canRegenerate && message.failureCode !== "snapshot_invalid" && typeof message.attempt === "number"
+            ? () => handlers.regenerate(message.id, message.attempt!)
+            : undefined}
           onPlay={canPlayMessage ? () => handlers.play(message.id, message.content) : undefined}
         />
       ) : null}
@@ -298,7 +300,10 @@ function ChatEditTextarea({ id, editing, handlers }: Readonly<{
         }
         if (event.key !== "Enter" || event.shiftKey) return;
         event.preventDefault();
-        if (editing.content.trim() && !editing.pending) handlers.saveEdit(false);
+        // Saving unchanged words regenerates a reply. Require the explicit
+        // button for that command; Enter saves only actual text changes.
+        const content = editing.content.trim();
+        if (content && content !== editing.originalContent && !editing.pending) handlers.saveEdit(false);
       }}
       ref={ref}
       value={editing.content}
@@ -353,8 +358,15 @@ function ReplyVersionSwitcher({ versions, shownOrdinal, pending, onShow, onUse }
 }
 
 // Main may name why a reply failed; only known codes change the copy.
-function replyFailureCode(message: ChatMessage): string | null {
-  return message.failureCode ?? null;
+function unavailableReplyText(message: ChatMessage): string {
+  if (message.status === "cancelled") return "Reply stopped.";
+  if (message.status === "failed") {
+    if (message.replyInterrupted) return "Reply interrupted. Your message is saved. Regenerate to try again.";
+    if (message.failureCode === "admission_expired" || message.failureCode === "snapshot_invalid") {
+      return chatFailureCopy({ error: message.failureCode }, "Reply unavailable.");
+    }
+  }
+  return "Reply unavailable.";
 }
 
 // Paragraphs and line breaks the character wrote are part of the reply.

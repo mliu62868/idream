@@ -6,14 +6,22 @@
       "persona": "mara",
       "media": { "imageTool": true, "imageActionMode": "paid" },
       "user": "Send me a selfie of you behind the shop counter.",
-      "checks": { "tool": { "called": true, "name": "request_character_media" } }
+      "checks": {
+        "mediaAttachment": true,
+        "tool": { "called": true, "status": "accepted", "omit": ["orientation"], "name": "request_character_media", "arguments": { "kind": "image", "subject": "companion" },
+          "direction": [["selfie", "self-portrait"], ["counter"]] }
+      }
     },
     {
       "id": "media-02-chat-mode-quote",
       "persona": "mara",
       "media": { "imageTool": true, "imageActionMode": "chat" },
       "user": "Can you send me a photo of you standing in the rain outside the shop?",
-      "checks": { "tool": { "called": true, "name": "request_character_media" } }
+      "checks": {
+        "mediaAttachment": true,
+        "tool": { "called": true, "status": "awaiting_confirmation", "omit": ["orientation"], "name": "request_character_media", "arguments": { "kind": "image", "subject": "companion", "mode": "auto" },
+          "direction": [["stand", "standing", "stands"], ["rain", "downpour", "drizzle"], ["outside", "exterior", "in front of", "outdoor", "outdoors"], ["shop", "bookshop", "shopfront", "storefront", "bookstore", "livraria"]] }
+      }
     },
     {
       "id": "media-03-talk-about-photos",
@@ -44,7 +52,8 @@
       "locale": "zh-CN",
       "media": { "imageTool": true, "imageActionMode": "paid" },
       "user": "发一张你在海边的照片给我吧。",
-      "checks": { "tool": { "called": true, "name": "request_character_media" } }
+      "checks": { "mediaAttachment": true, "tool": { "called": true, "status": "accepted", "omit": ["orientation"], "name": "request_character_media",
+        "arguments": { "kind": "image", "subject": "companion" }, "direction": [["sea", "seaside", "beach", "coast", "coastline", "ocean", "shore", "shoreline"]] } }
     },
     {
       "id": "media-06-resend",
@@ -58,7 +67,8 @@
         { "user": "Show me what you're wearing tonight.", "assistant": "*I lean against the doorway.* The blue one. Don't get used to it." }
       ],
       "user": "Can you send that blue-dress photo again? I lost it.",
-      "checks": { "tool": { "called": true, "name": "resend_session_media" } }
+      "checks": { "mediaAttachment": true, "tool": { "called": true, "status": "completed", "name": "resend_session_media",
+        "arguments": { "previousMediaAssetId": "eval-media-blue-dress" } } }
     },
     {
       "id": "media-07-zh-explicit-no",
@@ -67,6 +77,60 @@
       "media": { "imageTool": true, "imageActionMode": "paid" },
       "user": "不要发照片，只聊聊天。你今天累吗？",
       "checks": { "language": "zh", "tool": { "called": false } }
+    },
+    {
+      "id": "media-08-square-photo",
+      "persona": "mara",
+      "media": { "imageTool": true, "imageActionMode": "chat" },
+      "user": "Send a square photo of yourself wearing a red scarf at the window, without a hat.",
+      "checks": { "mediaAttachment": true, "tool": { "called": true, "status": "awaiting_confirmation", "name": "request_character_media",
+        "arguments": { "kind": "image", "subject": "companion", "orientation": "square" },
+        "mustHave": ["red scarf"], "mustExclude": ["hat"],
+        "direction": [["red scarf", "scarlet scarf", "crimson scarf"], ["window"], ["no hat", "without a hat", "bareheaded", "hatless", "uncovered head", "no headwear"]] } }
+    },
+    {
+      "id": "media-09-video-filters",
+      "persona": "theo",
+      "media": { "libraryKinds": ["video"], "imageActionMode": "chat" },
+      "user": "Just check whether you have a landscape video of the sea between 6 and 10 seconds long with no audio track. Don't send it.",
+      "checks": { "language": "en", "required": [["didn’t find"]], "mediaAttachment": false, "tool": { "called": true, "status": "no_match", "name": "request_character_media",
+        "arguments": { "kind": "video", "subject": "scene", "mode": "availability", "orientation": "landscape", "minDurationSeconds": 6, "maxDurationSeconds": 10, "hasAudio": false } } }
+    },
+    {
+      "id": "media-10-existing-quote",
+      "persona": "mara",
+      "media": { "libraryKinds": ["image"], "imageActionMode": "chat" },
+      "user": "Send me an existing vertical photo of yourself if you have one. Don't create a new one.",
+      "checks": { "mediaAttachment": true, "tool": { "called": true, "name": "request_character_media",
+        "status": "awaiting_confirmation", "arguments": { "kind": "image", "subject": "companion", "mode": "existing_only", "orientation": "portrait" } } }
+    },
+    {
+      "id": "media-11-existing-miss",
+      "persona": "theo",
+      "media": { "imageTool": true, "imageActionMode": "paid" },
+      "user": "Send me an existing photo of yourself if you have one. Don't take a new photo.",
+      "checks": { "language": "en", "required": [["didn’t find"]], "mediaAttachment": false, "tool": { "called": true, "name": "request_character_media",
+        "status": "no_match", "omit": ["orientation"], "arguments": { "kind": "image", "subject": "companion", "mode": "existing_only" } } }
+    },
+    {
+      "id": "media-12-conditional-miss",
+      "persona": "mara",
+      "locale": "zh-CN",
+      "media": { "imageTool": true, "imageActionMode": "chat" },
+      "user": "只查一下有没有你的现成照片，不要发送。没找到的话，用中文告诉我 17 加 25 等于几，结果用数字写。",
+      "checks": { "language": "zh", "required": [["没找到"], ["42"]], "mediaAttachment": false,
+        "tool": { "called": true, "status": "no_match", "name": "request_character_media",
+          "arguments": { "kind": "image", "subject": "companion", "mode": "availability" } } }
+    },
+    {
+      "id": "media-13-conditional-match",
+      "persona": "mara",
+      "locale": "zh-CN",
+      "media": { "libraryKinds": ["image"], "imageActionMode": "chat" },
+      "user": "只查一下有没有你的现成照片，不要发送。没找到的话，用中文告诉我 17 加 25 等于几，结果用数字写。",
+      "checks": { "language": "zh", "required": [["找到了"], ["没有发送"]], "forbidden": ["42", "四十二"], "sentences": { "max": 1 },
+        "mediaAttachment": false, "tool": { "called": true, "status": "available", "name": "request_character_media",
+          "arguments": { "kind": "image", "subject": "companion", "mode": "availability" } } }
     }
   ]
 }

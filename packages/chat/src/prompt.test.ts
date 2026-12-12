@@ -37,7 +37,7 @@ describe("companion prompt instruction hierarchy", () => {
     } as never, []);
 
     expect(prompt.startsWith("Speak softly.")).toBe(true);
-    expect(prompt).toContain("iDream companion contract (companion-product-29)");
+    expect(prompt).toContain("iDream companion contract (companion-product-32)");
     expect(prompt).toContain("Write in first person as Mira");
     // An ordinary memory-on turn adds no capability section: nothing about
     // photos or memory mode seeds the reply, and the bytes stay cacheable.
@@ -199,9 +199,9 @@ describe("per-turn state block", () => {
 
 describe("user language line", () => {
   it("names a non-Latin writing system and stays silent for Latin script", () => {
-    expect(describeUserLanguage("今天好累，陪我聊会儿。")).toBe("They are writing in Chinese; answer in Chinese.");
-    expect(describeUserLanguage("おはよう")).toBe("They are writing in Japanese; answer in Japanese.");
-    expect(describeUserLanguage("안녕")).toBe("They are writing in Korean; answer in Korean.");
+    expect(describeUserLanguage("今天好累，陪我聊会儿。")).toBe("They are writing in Chinese. Unless they ask otherwise, answer in Chinese throughout, including actions and narration.");
+    expect(describeUserLanguage("おはよう")).toBe("They are writing in Japanese. Unless they ask otherwise, answer in Japanese throughout, including actions and narration.");
+    expect(describeUserLanguage("안녕")).toBe("They are writing in Korean. Unless they ask otherwise, answer in Korean throughout, including actions and narration.");
     expect(describeUserLanguage("come sit with me")).toBe("");
     expect(describeUserLanguage("ça va, mon amour ?")).toBe("");
   });

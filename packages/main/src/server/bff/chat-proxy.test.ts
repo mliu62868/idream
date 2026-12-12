@@ -13,6 +13,7 @@ import { dispatchPendingChatEvents } from "@/processes/chat-outbox";
 import {
   beginChatTurn,
   cancelChatTurn,
+  getChatSession,
   chatVoiceAuthority,
   commitChatTerminal,
   createChatSession,
@@ -418,6 +419,65 @@ describe("Main-owned Chat façade", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each(["regenerate", "delete"])("rejects stale and unversioned %s even after the replacement has finished", async (operation) => {
+    const { proxyChatRequest } = await import("./chat-proxy");
+    const sessionId = await ensureSession(proxyChatRequest);
+    const turn = await sendAndCommit(proxyChatRequest, sessionId, "Tell me more.", "Original.");
+    const id = turn.assistantMessageId;
+    const regenerate = (attempt: unknown) => proxyChatRequest(authRequest(`/api/v1/messages/${id}/regenerate`, {
+      method: "POST", body: JSON.stringify({ attempt }),
+    }), ["messages", id, "regenerate"]);
+    fetchMock.mockClear();
+    const accepted = await regenerate(turn.attempt);
+    expect(accepted.status).toBe(202);
+    expect(await accepted.json()).toMatchObject({ assistantMessageId: id, attempt: 2 });
+    await commitChatTerminal({
+      version: 1, turnId: turn.id, sessionId, assistantMessageId: id, attempt: 2, status: "sent",
+      content: "Replacement.", model: "test-model", promptTokens: 1, completionTokens: 2,
+      ...nextSceneFixture(turn), terminalEvidence: TEST_TERMINAL_EVIDENCE,
+    });
+    const remove = (attempt: unknown) => proxyChatRequest(authRequest(`/api/v1/messages/${turn.userMessageId}`, {
+      method: "DELETE", body: attempt === undefined ? undefined : JSON.stringify({ attempt }),
+    }), ["messages", turn.userMessageId]);
+    const change = operation === "delete" ? remove : regenerate;
+    for (const attempt of [turn.attempt, undefined]) {
+      const stale = await change(attempt);
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ details: { reason: "version_mismatch", attempt: 2 } });
+    }
+    for (const invalid of [null, "2", 0, 2.5]) expect((await change(invalid)).status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await prisma.chatTurn.findUniqueOrThrow({ where: { id: turn.id } }))
+      .toMatchObject({ assistantContent: "Replacement.", assistantStatus: "sent", attempt: 2 });
+    expect(await prisma.chatTurnUsageFact.count({ where: { turnId: turn.id } })).toBe(1);
+    if (operation === "delete") {
+      expect((await remove(2)).status).toBe(200);
+      expect((await remove(2)).status).toBe(404);
+      expect(await prisma.chatTurnUsageFact.count({ where: { turnId: turn.id } })).toBe(1);
+    }
+  });
+
+  it("revokes SSE during a racing Stop and refuses to reconnect to the cancelled attempt", async () => {
+    const { proxyChatRequest } = await import("./chat-proxy");
+    const sessionId = await ensureSession(proxyChatRequest);
+    const begun = await beginChatTurn({
+      sendProtocolVersion: CHAT_SEND_PROTOCOL_VERSION, userId: USER_ID, sessionId,
+      content: "Stop before the reply appears.", idempotencyKey: randomUUID(),
+    });
+    await expect(attemptChatAgentRunAdmission(begun.snapshot!, fetch, { mode: "inline" })).resolves.toMatchObject({ admitted: true });
+    const id = begun.assistant.id;
+    const cancelBody = vi.fn();
+    fetchMock.mockClear().mockImplementationOnce(async () => {
+      await cancelChatTurn(USER_ID, id, 1);
+      return new Response(new ReadableStream({ cancel: cancelBody }));
+    });
+    const stream = () => proxyChatRequest(authRequest(`/api/v1/chat/messages/${id}/stream?attempt=1`), ["chat", "messages", id, "stream"]);
+    expect((await stream()).status).toBe(409);
+    expect(cancelBody).toHaveBeenCalledTimes(1);
+    expect((await stream()).status).toBe(409);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses SSE from a superseded attempt before contacting Chat", async () => {
     const { proxyChatRequest } = await import("./chat-proxy");
     const sessionId = await ensureSession(proxyChatRequest);
@@ -814,6 +874,74 @@ describe("Main-owned Chat façade", () => {
       body: String(init.body),
       now: Date.now(),
     })).toEqual({ ok: true });
+  });
+
+  it.each(["late", "lost"])("returns the committed reply when the admission ACK is %s", async fault => {
+    const { proxyChatRequest } = await import("./chat-proxy");
+    const sessionId = await ensureSession(proxyChatRequest);
+    fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
+      const snapshot = JSON.parse(String(init?.body));
+      await commitChatTerminal({
+        version: 1, turnId: snapshot.turnId, sessionId, assistantMessageId: snapshot.assistantMessageId,
+        attempt: snapshot.attempt, status: "sent", content: "Already here.", model: "test-model",
+        promptTokens: 1, completionTokens: 1, ...nextSceneFixture(snapshot), terminalEvidence: TEST_TERMINAL_EVIDENCE,
+      });
+      if (fault === "lost") throw new Error("Controlled lost admission ACK after commit");
+      return Response.json({ ok: true, turnId: snapshot.turnId, attempt: snapshot.attempt,
+        duplicate: false, terminal: false, deadlineAt: new Date(Date.now() + 300_000).toISOString() }, { status: 202 });
+    });
+    const response = await proxyChatRequest(authRequest(`/api/v1/chat/sessions/${sessionId}/messages`, {
+      method: "POST", headers: { "idempotency-key": randomUUID() }, body: JSON.stringify({ content: "Are you there?" }),
+    }), ["chat", "sessions", sessionId, "messages"]);
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ data: {
+      assistant: { status: "sent", content: "Already here.", attempt: 1 }, streamUrl: null,
+    } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["edit", "late"],
+    ["regenerate", "lost"],
+    ["edit", "superseded"],
+    ["regenerate", "deleted"],
+  ])("reconciles the exact %s revision after a %s admission ACK", async (operation, fault) => {
+    const { proxyChatRequest } = await import("./chat-proxy");
+    const sessionId = await ensureSession(proxyChatRequest);
+    const turn = await sendAndCommit(proxyChatRequest, sessionId, "First", "Original reply");
+    const { userMessageId, assistantMessageId } = turn;
+    fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
+      const snapshot = JSON.parse(String(init?.body));
+      await commitChatTerminal({
+        version: 1, turnId: turn.id, sessionId, assistantMessageId, attempt: snapshot.attempt,
+        status: "sent", content: "Revised reply", model: "test-model", promptTokens: 1, completionTokens: 1,
+        ...nextSceneFixture(snapshot), terminalEvidence: TEST_TERMINAL_EVIDENCE,
+      });
+      if (fault === "superseded") await regenerateChatTurn(USER_ID, assistantMessageId, snapshot.attempt);
+      if (fault === "deleted") await deleteChatMessage(USER_ID, assistantMessageId, snapshot.attempt);
+      if (fault === "late") return admissionResponse(init);
+      throw new Error("Controlled lost revision admission ACK");
+    });
+    const response = operation === "edit"
+      ? await proxyChatRequest(authRequest(`/api/v1/messages/${userMessageId}`, {
+          method: "PATCH", headers: { "idempotency-key": randomUUID() },
+          body: JSON.stringify({ content: "Edited message", attempt: turn.attempt }),
+        }), ["messages", userMessageId])
+      : await proxyChatRequest(authRequest(`/api/v1/messages/${assistantMessageId}/regenerate`, {
+          method: "POST", body: JSON.stringify({ attempt: turn.attempt }),
+        }), ["messages", assistantMessageId, "regenerate"]);
+    const current = await prisma.chatTurn.findUnique({ where: { id: turn.id } });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    if (fault === "superseded" || fault === "deleted") {
+      if (fault === "deleted") expect(current).toBeNull();
+      else expect(current).toMatchObject({ attempt: 3, assistantStatus: "pending" });
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({ details: { reason: "version_mismatch" } });
+    } else {
+      expect(current).toMatchObject({ attempt: 2, assistantStatus: "sent" });
+      expect(response.status).toBe(202);
+      await expect(response.json()).resolves.toEqual({ assistantMessageId, attempt: 2, status: "sent", streamUrl: null });
+    }
   });
 
   it("persists the exact configured deadline from the matching admission ACK", async () => {
@@ -1760,11 +1888,12 @@ describe("Main-owned Chat façade", () => {
     const { proxyChatRequest } = await import("./chat-proxy");
     const sessionId = await ensureSession(proxyChatRequest);
     const key = `effect-${randomUUID()}`;
-    await proxyChatRequest(authRequest(`/api/v1/chat/sessions/${sessionId}/messages`, {
+    const send = () => proxyChatRequest(authRequest(`/api/v1/chat/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: { "idempotency-key": key },
       body: JSON.stringify({ content: "Send a portrait from the garden." }),
     }), ["chat", "sessions", sessionId, "messages"]);
+    expect((await send()).status).toBe(202);
     const turn = await prisma.chatTurn.findUniqueOrThrow({
       where: { sessionId_idempotencyKey: { sessionId, idempotencyKey: key } },
     });
@@ -1779,6 +1908,16 @@ describe("Main-owned Chat façade", () => {
       ...nextSceneFixture(turn), terminalEvidence: { ...TEST_TERMINAL_EVIDENCE, mediaResponse: { version: 1, attachmentId: quote.attachmentId } },
     });
     await expect(applyChatToolEffect(effect)).resolves.toMatchObject({ ...quote, duplicate: true });
+    fetchMock.mockClear();
+    const replay = await (await send()).json();
+    expect(replay.data.assistant).toMatchObject({ id: turn.assistantMessageId, status: "sent", content: "",
+      attachments: [{ id: quote.attachmentId, status: "awaiting_confirmation", confirmationKind: "paid_media_quote" }],
+    });
+    const history = await getChatSession(USER_ID, sessionId);
+    expect(replay.data.assistant).toEqual(history.messages.find(message => message.id === turn.assistantMessageId));
+    expect(replay.data.streamUrl).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await prisma.chatTurnUsageFact.count({ where: { turnId: turn.id } })).toBe(1);
     const regenerated = await regenerateChatTurn(USER_ID, turn.assistantMessageId);
     expect(regenerated.snapshot.recoveredMediaAction).toMatchObject({ name: "request_character_media", attachmentId: quote.attachmentId,
       status: "awaiting_confirmation", confirmationKind: "paid_media_quote", costDreamcoins: quote.accepted && quote.costDreamcoins });

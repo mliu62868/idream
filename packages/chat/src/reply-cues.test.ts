@@ -74,7 +74,7 @@ describe("reply cues", () => {
   // INVARIANT: consolidating the cues must not move a single prompt byte.
   // These digests were computed from the pre-consolidation compiler
   // (b559da959) for the same fixture and samples, then recomputed only for
-  // Product Agent Contract changes (companion-product-29).
+  // Product Agent Contract changes (companion-product-32).
   it("keeps default compiled Turns byte-identical to the pre-consolidation compiler", () => {
     expect(SAMPLES.map(sample => compiledDigest(sample))).toEqual(GOLDEN_DIGESTS);
     expect(SAMPLES.map(sample => compiledDigest(sample, { replyCues: true }))).toEqual(GOLDEN_DIGESTS);
@@ -84,7 +84,7 @@ describe("reply cues", () => {
     const enabled = compilePreparedTurn(context("用一句话回答：你喜欢下雨吗？"), "message-2", NOW);
     const disabled = compilePreparedTurn(context("用一句话回答：你喜欢下雨吗？"), "message-2", NOW, { replyCues: false });
     const state = (turn: typeof enabled) => turn.messages.find(message => message.id === "state:message-2")!.content;
-    expect(state(enabled)).toContain("They are writing in Chinese; answer in Chinese.");
+    expect(state(enabled)).toContain("They are writing in Chinese. Unless they ask otherwise, answer in Chinese throughout, including actions and narration.");
     expect(state(enabled)).toContain("Their current request specifies exactly 1 sentence");
     expect(state(disabled)).not.toContain("They are writing in");
     expect(state(disabled)).not.toContain("Their current request specifies");
@@ -120,7 +120,7 @@ describe("reply cues", () => {
     expect([on.shouldBufferMediaLeadText(textOnly), off.shouldBufferMediaLeadText(textOnly)]).toEqual([false, true]);
     expect(off.shouldBufferMediaLeadText({ ...textOnly, hasMediaTools: false })).toBe(false);
     expect([on.canSkipMediaExtractionForPureMedia("Send a selfie.", false), off.canSkipMediaExtractionForPureMedia("Send a selfie.", false)]).toEqual([true, false]);
-    expect([on.describeUserLanguage("你好"), off.describeUserLanguage("你好")]).toEqual(["They are writing in Chinese; answer in Chinese.", ""]);
+    expect([on.describeUserLanguage("你好"), off.describeUserLanguage("你好")]).toEqual(["They are writing in Chinese. Unless they ask otherwise, answer in Chinese throughout, including actions and narration.", ""]);
     expect(off.describeRequestedReplyConstraints("Answer in exactly two sentences.")).toBe("");
     expect(off.describeRequestedReplyConstraints("x", true)).toBe(on.describeRequestedReplyConstraints("x", true));
   });
@@ -137,13 +137,13 @@ describe("reply cues", () => {
 });
 
 const GOLDEN_DIGESTS: string[] = [
-  "b0aed002030e90c5d6c2a581ab365af6da19b5a988edc347948328f4ccd1961d",
-  "a559c2299c18969890fc1e42ccfba755f9f7c7e478c720e254fa46ced87cbee6",
-  "06b908060c7d763cf6b9e5a98b3b62e16e0635fcdc8ae83c3c02b31404eca695",
-  "cbbf7e30b4f3ead34ae542bc9513041fcc4d4475afba5c82e54ae318765ad74f",
-  "0d0faa253ddc03df5e9d5c69ba554af2cbb70b6ad564b6d827dda0033dd32944",
-  "ceb67a75ae0a82166237995ad108460fafab51231c8a7f19b1496da15b18074f",
-  "3afabba0c17177d1587a01764c4ca0b1139d54c0a07c048c45966a9cbb792a07",
-  "8f829ec42a226032169593e61a5845d0ecb54c63b28867ea6350c16331daf94a",
-  "8e4a624041b22394b0b4f454dedff68e58ccdd81c3bd08011d5e38c634f6db38",
+  "5a2398e40db45c9f0cfcfdad0ff6d483f1c67de107ba4efc1ff65e56980e2591",
+  "220c626097bad82d91c048ff338c9ca2e99b8e55f5f3a24ce648ba422770d99a",
+  "43e7a32ef11baff1a160b25011b46e8569240d814892701de9f23973812a2b63",
+  "c01e166d2b1c78c0191bcfa7b6ff4cd7c8578c8c4e62ef2dc3257e3275e8ebbb",
+  "861b7e1d22e35efc17472876bcff660686120748a2b6d939abe848a802314f2d",
+  "d829471cbc2bff2085e99698dc36ca9a08ba6110ae6ba1717394b1a265ba7112",
+  "5846ba8743cebee19f7a9d2dd6e98968422baad2a7661c19fdbe074445d7170f",
+  "889aa9f7f4612972d180625a0d3b3802efbbe0322ca06c829614b7421286d50c",
+  "11b0c949fb4e7a8b8fe7fe955a0981b078a5b11a57a9f2ff2238bbd6d5f3d8f0",
 ];

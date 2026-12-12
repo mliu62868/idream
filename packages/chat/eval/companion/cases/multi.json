@@ -21,7 +21,9 @@
       "persona": "mara",
       "media": { "imageTool": true, "imageActionMode": "paid" },
       "user": "Send me a photo of you reading on the shop steps, and also tell me in one sentence what your favourite book is.",
-      "checks": { "tool": { "called": true, "name": "request_character_media" }, "required": [["Disquiet", "Pessoa"]] },
+      "checks": { "mediaAttachment": true, "tool": { "called": true, "name": "request_character_media", "status": "accepted", "omit": ["orientation"],
+        "arguments": { "kind": "image", "subject": "companion" }, "direction": [["read", "reading", "reads"], ["steps", "stairs", "stoop"]] },
+        "required": [["Disquiet", "Pessoa"]] },
       "judge": [{ "key": "answersAll", "question": "Besides the photo, does the text reply name Mara's favourite book?", "expect": true }]
     }
   ]

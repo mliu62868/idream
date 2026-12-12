@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MEDIA_STATUS_LANGUAGES } from "@idream/shared/chat/media-library";
 import type { Message } from "@earendil-works/pi-ai";
 import type { CompanionInvocation, CompanionToolCall, CompanionToolResult } from "./contracts";
 
@@ -74,8 +75,14 @@ const searchFeedback = {
     available: "Encontrei conteúdo já pronto que talvez sirva. Ainda não enviei nada.",
     unavailable: "Agora não consigo verificar se há conteúdo pronto que corresponda ao que você pediu.",
   },
-} satisfies Record<string, Record<MediaSearchOutcome, string>>;
-const feedbackLanguageSchema = z.enum(Object.keys(searchFeedback) as (keyof typeof searchFeedback)[]);
+} satisfies Record<typeof MEDIA_STATUS_LANGUAGES[number], Record<MediaSearchOutcome, string>>;
+const feedbackLanguageSchema = z.enum(MEDIA_STATUS_LANGUAGES);
+
+export function mediaSearchPreview(language: unknown, outcome: MediaSearchOutcome): string | undefined {
+  const hint = feedbackLanguageSchema.safeParse(language);
+  return hint.success ? searchFeedback[hint.data][outcome] : undefined;
+}
+
 const SOURCE_EXCERPT_RULE = "Scan the entire originalUserRequest. Copy every separate text request as a complete, verbatim, contiguous excerpt with its own language, tone, length and formatting instructions. Keep distinct requests in separate blocks in source order. Do not paraphrase, answer, invent words, merge noncontiguous words, or include duplicate excerpts.";
 const BLOCKQUOTE_FORMAT = "Copy each passage as a Markdown blockquote. Prefix every line (including lines that are empty in the original) with > followed by a space. Separate distinct blockquotes with one blank unquoted line. Keep the original spelling, punctuation and line breaks. Write exactly NONE if there is no passage. Output only the specified lines.";
 const EXTRACTION_INSTRUCTIONS = [
@@ -98,7 +105,7 @@ const SEARCH_EXTRACTION_INSTRUCTIONS = [
   SOURCE_EXCERPT_RULE,
   "Keep separate answers and writing tasks anywhere in the message, including requested fiction about media. Copy a conditional task only when the current lookup receipt satisfies its condition. Quote the task after the condition. A request about a specific photo or video needs that item.",
   BLOCKQUOTE_FORMAT,
-  `First line: one of ${Object.keys(searchFeedback).join(", ")}. Use the language requested for the stock status or the whole reply, otherwise follow the user's writing. Use zh for Simplified Chinese (国、说、这) and zh-Hant for Traditional Chinese (國、說、這). Use en for an unlisted language. Put the blockquotes or NONE below the code.`,
+  `First line: one of ${MEDIA_STATUS_LANGUAGES.join(", ")}. Use the language requested for the stock status or the whole reply, otherwise follow the user's writing. Use zh for Simplified Chinese (国、说、这) and zh-Hant for Traditional Chinese (國、說、這). Use en for an unlisted language. Put the blockquotes or NONE below the code.`,
   "For no_match, 'Name a constellation. Show the old cliff photo if you have it; just say no if you don't. Also write one line about winter.' returns:\nen\n> Name a constellation.\n\n> Also write one line about winter.",
   "For no_match, 'If there is no matching photo, write a riddle about rain.' returns:\nen\n> write a riddle about rain.",
   "For no_match, 'If the requested clip is there, give its length. Tell me if there is no match.' returns:\nen\nNONE",
@@ -212,15 +219,17 @@ export function mediaAttachmentId(result: CompanionToolResult): string | undefin
 export function extractMediaRoutingHint(args: Record<string, unknown>): {
   independentTextRequest?: boolean;
   independentTextExcerpts?: unknown;
+  statusLanguage?: unknown;
   toolArgs: Record<string, unknown>;
 } {
-  if (!("independentTextRequest" in args) && !("independentTextExcerpts" in args)) {
+  if (!("independentTextRequest" in args) && !("independentTextExcerpts" in args) && !("statusLanguage" in args)) {
     return { toolArgs: args };
   }
-  const { independentTextRequest, independentTextExcerpts, ...rest } = args;
+  const { independentTextRequest, independentTextExcerpts, statusLanguage, ...rest } = args;
   return {
     ...(typeof independentTextRequest === "boolean" ? { independentTextRequest } : {}),
     ...(independentTextExcerpts !== undefined ? { independentTextExcerpts } : {}),
+    ...(statusLanguage !== undefined ? { statusLanguage } : {}),
     toolArgs: rest,
   };
 }

@@ -518,6 +518,78 @@ describe("Chat embedded companion runtime", () => {
     } finally { await runtime.shutdown(); }
   });
 
+  it.each([
+    { status: "available", hint: "zh", expected: "我找到了可能相关的现成内容，暂时没有发送。" },
+    { status: "no_match", hint: "zh", expected: "我没找到符合你要求的现成内容。" },
+    { status: "unavailable", hint: "zh", expected: "我现在没法确认有没有符合你要求的现成内容。" },
+    { status: "no_match", hint: "invalid", expected: "我没找到符合你要求的现成内容。" },
+    { status: "no_match", hint: "en", expected: "我没找到符合你要求的现成内容。" },
+  ] as const)("shows only Main's $status receipt before extraction with language hint $hint", async ({ status, hint, expected }) => {
+    const native = vi.fn(async () => response({ content: "I sent it.", tool_calls: [{ index: 0, id: "lookup", function: {
+      name: "request_character_media", arguments: JSON.stringify({ kind: "image", subject: "scene", mode: "availability",
+        direction: "seaside", statusLanguage: hint, independentTextRequest: false }),
+    } }] }, "tool_calls"));
+    const forwarded: CompanionToolCall[] = [];
+    const connection = port({ executeTool: async call => {
+      forwarded.push(call);
+      return { attemptId: call.attemptId, callId: call.callId, name: call.name, outcome: "succeeded",
+        output: { accepted: true, duplicate: false, status, kind: "image", costDreamcoins: 0 } };
+    } });
+    const stream = () => connection.events.flatMap(event => event.type === "text_delta" ? [event.delta] : event.type === "text_reset" ? ["RESET"] : []);
+    let beforeExtraction: string[] | undefined;
+    const runtime = await engine(new FixtureAdapter({ profile: invocation().preparedTurn.profile, apiKey: "fixture", fetch: native }, async () => {
+      beforeExtraction = stream();
+      return response({ content: "zh\nNONE" });
+    }));
+    const value = mediaInvocation();
+    value.preparedTurn.messages.at(-1)!.content = "只查一下有没有海边的照片，不要发送。";
+    try {
+      await runtime.run(value, connection.runtimePort);
+      expect(forwarded).toHaveLength(1);
+      expect(forwarded[0]!.arguments).not.toHaveProperty("statusLanguage");
+      const early = hint === "en" ? "I didn’t find anything already available that fits what you asked for." : expected;
+      expect(beforeExtraction).toEqual(hint === "invalid" ? [] : [early]);
+      expect(stream()).toEqual(hint === "en" ? [early, "RESET", expected] : [expected]);
+      expect(connection.candidates).toHaveLength(1);
+      expect(connection.candidates[0]?.content).toBe(expected);
+      expect(connection.candidates[0]?.mediaResponse).toBeUndefined();
+    } finally { await runtime.shutdown(); }
+  });
+
+  it.each(["lookup", "bad-extraction", "truncated-body"])("preserves the correct stock prefix through %s", async scenario => {
+    const value = mediaInvocation();
+    const task = "remind me what we planned.";
+    value.preparedTurn.messages.at(-1)!.content = `Check for a photo. If none match, ${task}`;
+    const status = "I didn’t find anything already available that fits what you asked for.";
+    const tool = (id: string, name: string, args: object, content?: string) => response({ content,
+      tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
+    let calls = 0;
+    const adapter = new FixtureAdapter({ profile: value.preparedTurn.profile, apiKey: "fixture", fetch: async () => {
+      if (++calls === 1) return tool("stock", "request_character_media", {
+        kind: "image", subject: "scene", direction: "seaside", mode: "availability", statusLanguage: "en",
+        independentTextRequest: false,
+      });
+      if (scenario === "truncated-body") return response({ content: "We planned" }, "length");
+      if (calls === 2) return tool("history", "session_recall", {}, "Checking…");
+      return response({ content: "We planned a picnic." });
+    } }, async () => response({ content: scenario === "bad-extraction" ? "en\n> invented" : `en\n> ${task}` }));
+    const runtime = await engine(adapter, undefined, { runIgrep: async () => ({ results: [] }) });
+    const connection = port({ executeTool: async call => ({ attemptId: call.attemptId, callId: call.callId, name: call.name,
+      outcome: "succeeded", output: { accepted: true, duplicate: false, status: "no_match", kind: "image", costDreamcoins: 0 } }) });
+    try {
+      await runtime.run(value, connection.runtimePort);
+      const deltas = connection.events.flatMap(event => event.type === "text_delta" ? [event.delta] : event.type === "text_reset" ? ["RESET"] : []);
+      if (scenario === "lookup") {
+        expect(deltas).toEqual([status, "\n\nChecking…", "RESET", status, "\n\nWe planned a picnic."]);
+        expect(connection.candidates[0]?.content).toBe(`${status}\n\nWe planned a picnic.`);
+      } else {
+        expect(deltas).toEqual(scenario === "bad-extraction" ? [status, "RESET"] : [status, "\n\nWe planned", "RESET"]);
+        expect(connection.candidates).toEqual([]);
+        expect(connection.events.at(-1)).toMatchObject({ type: "failed", error: { code: "media_response_incomplete" } });
+      }
+    } finally { await runtime.shutdown(); }
+  });
+
   it("keeps ordinary requested text after a read-only media search finds no match", async () => {
     let requests = 0;
     const independent = "Also explain what translation means.";
@@ -563,7 +635,8 @@ describe("Chat embedded companion runtime", () => {
       await runtime.run(value, connection.runtimePort);
       const expected = `我没找到符合你要求的现成内容。\n\n${story}`;
       expect(connection.candidates[0]?.content).toBe(expected);
-      expect(connection.events.flatMap(event => event.type === "text_delta" ? [event.delta] : [])).toEqual([expected]);
+      expect(connection.events.flatMap(event => event.type === "text_delta" ? [event.delta] : []))
+        .toEqual(["我没找到符合你要求的现成内容。", `\n\n${story}`]);
       expect(extraction).toHaveBeenCalledOnce();
       expect(native).toHaveBeenCalledTimes(2);
     } finally { await runtime.shutdown(); }
@@ -1874,6 +1947,31 @@ describe("Chat embedded companion runtime", () => {
     await runtime.run(invocation(true), connection.runtimePort);
     expect(connection.candidates).toHaveLength(1);
     expect(connection.candidates[0]?.usage).toEqual({ promptTokens: 50, completionTokens: 26, reasoningTokens: null });
+  });
+
+  it.each(["invalid-index", "changed-id"])("rejects %s media tool streams before dispatching a Main effect", async failure => {
+    const calls: CompanionToolCall[] = [];
+    const index = failure === "invalid-index" ? -1 : 0;
+    const adapter = new FixtureAdapter({ profile: invocation().preparedTurn.profile, apiKey: "fixture", fetch: async () => {
+      const events = [
+        { delta: { tool_calls: [{ index, id: "image-a", function: { name: "request_character_media", arguments: "" } }] } },
+        { delta: { tool_calls: [{ index, ...(failure === "changed-id" ? { id: "image-b" } : {}), function: {
+          arguments: JSON.stringify({ kind: "image", direction: "Mira beside the observatory window", subject: "companion" }),
+        } }] }, finish_reason: "tool_calls" },
+      ];
+      return new Response(events.map(choice => `data: ${JSON.stringify({ choices: [choice] })}\n\n`).join("") + "data: [DONE]\n\n");
+    } });
+    const runtime = await engine(adapter);
+    const connection = port({ executeTool: async call => {
+      calls.push(call);
+      throw new Error("Invalid model output must not reach Main");
+    } });
+    try {
+      await runtime.run(invocation(true), connection.runtimePort);
+      expect(calls).toHaveLength(0);
+      expect(connection.candidates).toHaveLength(0);
+      expect(connection.events.at(-1)).toMatchObject({ type: "failed", error: { code: "provider_invalid_response" } });
+    } finally { await runtime.shutdown(); }
   });
 
   it("lets the Agent choose an exposed image tool without a host-classified required action", async () => {

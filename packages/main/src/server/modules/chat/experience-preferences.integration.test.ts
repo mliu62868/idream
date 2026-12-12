@@ -208,6 +208,39 @@ describe("versioned conversation preferences", () => {
     expect(next.snapshot?.scene).toMatchObject({ version: 1 });
   });
 
+  it("retains the original preferences through a blocked edit without admitting it or retaining the replaced text", async () => {
+    const f = await fixture();
+    await setChatMemory(f.userId, f.sessionId, false);
+    const original = (await f.begin()).snapshot!;
+    await finish(original);
+    expect((await f.call("PUT", { responseLength: "short", interactionIntensity: "gentle", version: 0 })).status).toBe(200);
+    const blocked = await editChatTurn(f.userId, original.userMessageId, "minor", { expectedAttempt: 1 });
+    expect(blocked).toMatchObject({ attempt: 2, status: "blocked", streamUrl: null, snapshot: null });
+    const row = await prisma.chatTurn.findUniqueOrThrow({ where: { id: original.turnId } });
+    expect(JSON.stringify(row.executionSnapshot)).not.toContain(original.userContent);
+    const corrected = await editChatTurn(f.userId, original.userMessageId, "Tell me a little more.", { expectedAttempt: 2 });
+    expect(corrected.snapshot).toMatchObject({
+      attempt: 3, userMessageRevision: 3, experience: original.experience, userContent: "Tell me a little more.",
+    });
+    expect(await prisma.chatTurnUsageFact.count({ where: { turnId: original.turnId } })).toBe(1);
+  });
+
+  it.each(["edit", "regenerate"])("rejects a foreign snapshot before %s can copy its settings into a new attempt", async operation => {
+    const f = await fixture();
+    const original = (await f.begin()).snapshot!;
+    await finish(original);
+    const where = { id: original.turnId };
+    await prisma.chatTurn.update({ where, data: {
+      executionSnapshot: JSON.parse(JSON.stringify({ ...original, userId: randomUUID() })),
+    } });
+    const revise = operation === "regenerate"
+      ? regenerateChatTurn(f.userId, original.assistantMessageId, 1)
+      : editChatTurn(f.userId, original.userMessageId, "Tell me more.", { expectedAttempt: 1 });
+    await expect(revise).rejects.toMatchObject({ status: 409 });
+    expect(await prisma.chatTurn.findUniqueOrThrow({ where })).toMatchObject({ attempt: 1, assistantStatus: "sent", userContent: original.userContent });
+    expect(await prisma.chatTurnAlternative.count({ where: { turnId: original.turnId } })).toBe(0);
+  });
+
   it("keeps historical missing preferences unchanged and starts a new chat at defaults after Clear", async () => {
     const f = await fixture();
     const first = await f.begin();

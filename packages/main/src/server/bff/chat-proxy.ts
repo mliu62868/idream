@@ -183,7 +183,7 @@ async function routeMainChat(request: Request, segments: string[], userId: strin
   if ((root === "messages" || (root === "chat" && path[0] === "messages")) && path[1]) {
     const messageId = path[1];
     if (path.length === 2 && method === "DELETE") {
-      await deleteChatMessage(userId, messageId);
+      await deleteChatMessage(userId, messageId, revisionAttempt(body));
       return json({ ok: true });
     }
     if (path.length === 2 && method === "PATCH") {
@@ -202,7 +202,7 @@ async function routeMainChat(request: Request, segments: string[], userId: strin
       return json(await selectChatReplyVersion(userId, messageId, { ordinal: body.ordinal, expectedAttempt: body.attempt }));
     }
     if (path.length === 3 && path[2] === "regenerate" && method === "POST") {
-      return json(await regenerateAndAdmitChatTurn(userId, messageId), 202);
+      return json(await regenerateAndAdmitChatTurn(userId, messageId, revisionAttempt(body)), 202);
     }
     if (path.length === 3 && path[2] === "cancel" && method === "POST") {
       if (typeof body.attempt !== "number") throw Errors.badRequest("Stop requires the observed attempt");
@@ -298,6 +298,13 @@ async function jsonBody(request: Request): Promise<Record<string, unknown>> {
   } catch {
     throw Errors.badRequest("Invalid JSON body");
   }
+}
+
+// Legacy delete and regenerate requests had no body. A stable message ID can
+// only identify the original reply unambiguously until its first revision.
+function revisionAttempt({ attempt = 1 }: Record<string, unknown>): number {
+  if (typeof attempt !== "number") throw Errors.badRequest("A positive integer attempt is required");
+  return attempt;
 }
 
 function paidImageRequest(body: Record<string, unknown>): boolean | undefined {

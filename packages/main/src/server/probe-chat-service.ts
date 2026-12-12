@@ -920,6 +920,7 @@ async function probeConversation(input: {
       ...input,
       method: "POST",
       path: `/api/v1/chat/messages/${recallTurn.assistantMessageId}/regenerate`,
+      body: JSON.stringify({ attempt: originalAttempt }),
     });
     const regenerated = (await regenerate.json().catch(() => ({}))) as {
       assistantMessageId?: string;

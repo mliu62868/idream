@@ -4340,6 +4340,7 @@ test("chat UI exposes edit, regenerate, delete, memory toggle, and the session l
   await page.getByTestId("chat-message-assistant").getByTestId("chat-regenerate").click();
   const regenerateResponse = await regenerated;
   expect(regenerateResponse.status()).toBe(202);
+  expect(regenerateResponse.request().postDataJSON()).toEqual({ attempt: 2 });
   await expectAssistantReplyVisible(page);
   await expect.poll(() => prisma.chatTurn.findUnique({
     where: { assistantMessageId: editResult.assistantMessageId },
@@ -4386,13 +4387,54 @@ test("chat UI exposes edit, regenerate, delete, memory toggle, and the session l
   await editedBubbleAfterFirstClick.getByRole("button", { name: "More actions" }).click();
   await editedBubbleAfterFirstClick.getByTestId("chat-delete-message").click();
   const deletedMessagePath = new URL(editResponse.url()).pathname;
+  // The second tab adopts a saved reply while the first tab's confirmed
+  // delete is in transit. Both operations hit Main, in a deterministic order.
+  const secondTab = await page.context().newPage();
+  let releaseDelete!: () => void;
+  const held = new Promise<void>(resolve => { releaseDelete = resolve; });
+  try {
+    await secondTab.goto(page.url());
+    await secondTab.getByRole("button", { name: "Previous version" }).click();
+    const useReply = secondTab.getByTestId("chat-use-reply-version");
+    await expect(useReply).toBeVisible();
+    await page.route(editResponse.url(), async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    const stale = page.waitForResponse(response => response.request().method() === "DELETE" && response.url() === editResponse.url());
+    const requested = page.waitForRequest(request => request.method() === "DELETE" && request.url() === editResponse.url());
+    await editedBubbleAfterFirstClick.getByRole("button", { name: "Confirm delete message" }).click();
+    expect((await requested).postDataJSON()).toEqual({ attempt: 3 });
+    const selected = secondTab.waitForResponse(response => response.url().endsWith("/versions/select"));
+    await useReply.click();
+    const adoption = await selected;
+    expect(adoption.status()).toBe(200);
+    expect(await adoption.json()).toMatchObject({ attempt: 4, status: "sent" });
+    releaseDelete();
+    expect((await stale).status()).toBe(409);
+    await expect(page.getByText("This reply changed. Review it before deleting.")).toBeVisible();
+    await expect(editedBubbleAfterFirstClick.getByRole("button", { name: "Confirm delete message" })).toHaveCount(0);
+    const retained = await prisma.chatTurn.findUniqueOrThrow({
+      where: { assistantMessageId: editResult.assistantMessageId }, select: { id: true, attempt: true, assistantStatus: true },
+    });
+    expect(retained).toMatchObject({ attempt: 4, assistantStatus: "sent" });
+    expect(await prisma.chatTurnUsageFact.count({ where: { turnId: retained.id } })).toBe(1);
+  } finally {
+    releaseDelete();
+    await secondTab.close();
+  }
+  const moreActions = editedBubbleAfterFirstClick.getByRole("button", { name: "More actions" });
+  if (await moreActions.isVisible()) await moreActions.click();
+  await editedBubbleAfterFirstClick.getByTestId("chat-delete-message").click();
   const deleted = page.waitForResponse((response) =>
     response.request().method() === "DELETE" && new URL(response.url()).pathname === deletedMessagePath,
   );
   await editedBubbleAfterFirstClick
     .getByRole("button", { name: "Confirm delete message" })
     .click();
-  expect((await deleted).status()).toBe(200);
+  const deletion = await deleted;
+  expect(deletion.status()).toBe(200);
+  expect(deletion.request().postDataJSON()).toEqual({ attempt: 4 });
   await expect.poll(() => prisma.chatTurn.findUnique({
     where: { assistantMessageId: editResult.assistantMessageId },
   })).toBeNull();

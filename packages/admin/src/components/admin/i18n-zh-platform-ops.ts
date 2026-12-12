@@ -225,6 +225,8 @@ export const adminZhPlatformOps: Record<string, string> = {
     "Main → Chat 重放结果 · {summary}。",
   "Main → Chat target-missing result · {summary}.":
     "Main → Chat 目标缺失处理结果 · {summary}。",
+  "Last replay · {count} events": "最近一次重放 · {count} 条事件",
+  "Last target-missing decision · {count} events": "最近一次目标缺失处理 · {count} 条事件",
   "Next failed delivery page": "下一页交付失败记录",
   "No failed Main → Chat deliveries": "暂无 Main → Chat 交付失败记录",
   "Reconcile before retrying — a duplicate may be produced": "先对账再重试——直接重试可能产出重复结果",
@@ -1074,6 +1076,16 @@ export const adminZhPlatformOps: Record<string, string> = {
 
   // Chat Ops：连通性口径、数据源名与表头
   "Chat Service state not established yet": "聊天服务状态尚未确定",
+  "Chat model is not ready": "聊天模型尚未就绪",
+  "Chat model status is unavailable": "无法获取聊天模型状态",
+  "Check Chat model again": "重新检查聊天模型",
+  "Check receiver again": "重新核对接收端",
+  "Failed deliveries are read-only until Chat confirms the receiver state.": "暂时无法核对接收端状态，失败投递仅供查看。核对成功后可继续操作。",
+  "Read-only events awaiting receiver verification ({count})": "本页有 {count} 条事件未能核对接收端状态，这些事件仅供查看。",
+  "Choose one action before continuing.": "请先保留同一类事件再操作。",
+  "Keep replayable events ({count})": "仅保留可重放事件（{count}）",
+  "Keep missing targets ({count})": "仅保留目标缺失事件（{count}）",
+  "Chat Service returned incompatible diagnostics.": "聊天服务的诊断数据格式与当前版本不兼容。",
   "Chat Service degraded · {degraded} of {total} authorities unavailable":
     "聊天服务性能下降 · {total} 个数据源里有 {degraded} 个不可用",
   "{authority} authority refresh failed:": "{authority} 数据源刷新失败：",
@@ -1336,6 +1348,8 @@ export const adminZhPlatformOps: Record<string, string> = {
   "A conflicting payload was reused instead of quarantined": "冲突载荷被复用了，而不是进隔离",
   "Migrate session pins ({count})": "迁移会话版本（{count}）",
   "Verified {count} migrations. Review the command results before continuing.": "已验证 {count} 条迁移；继续操作前请核对下方命令结果。",
+  "Check migration status": "核对迁移状态",
+  "Retry original migration": "原样重试这条迁移",
   "{count} sessions on this page can be reviewed for Release migration": "本页有 {count} 条会话可检查是否需要迁移 Release",
   "Migration changes future turns to the Character’s current published Release. Existing messages are preserved.": "迁移后新对话使用角色当前发布的 Release，已有消息保留。",
   "{count} have no eligible current Release. Publish a Character Release using the current Soul schema first.": "{count} 条没有可用的当前 Release；请先使用当前 Soul 结构发布角色。",

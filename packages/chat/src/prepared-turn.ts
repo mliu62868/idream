@@ -227,15 +227,18 @@ export function fitPreparedTurnBudget(
             : [];
         }
         if (tool.name !== REQUEST_CHARACTER_MEDIA_TOOL || requestKinds.length === 0 || imageActionMode === "library") return [];
+        // Match Main's kind-specific contract before budgeting or sending the
+        // tool schema. Never edit the definition shared by other sessions.
+        const properties = { ...tool.parameters.properties as Record<string, unknown> };
+        properties.kind = { type: "string", enum: requestKinds };
+        if (!requestKinds.includes("video")) {
+          delete properties.minDurationSeconds;
+          delete properties.maxDurationSeconds;
+          delete properties.hasAudio;
+        }
         return [{
           ...tool,
-          parameters: {
-            ...tool.parameters,
-            properties: {
-              ...(tool.parameters.properties as Record<string, unknown>),
-              kind: { type: "string", enum: requestKinds },
-            },
-          },
+          parameters: { ...tool.parameters, properties },
         }];
       })
     : [];
