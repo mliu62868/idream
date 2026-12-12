@@ -6,7 +6,7 @@
     "id": "baa1a89e-444c-4017-9da3-ed4b4f5ef194",
     "name": "iDream · Qwen-Image 2.1 Uncensored Omni"
   },
-  "version": 4,
+  "version": 5,
   "negativePromptMode": "positive_instruction",
   "capabilities": [
     "textToImage",
@@ -101,7 +101,7 @@
       "class_type": "KSampler",
       "inputs": {
         "model": [
-          "4:shift",
+          "4:easycache",
           0
         ],
         "positive": [
@@ -192,6 +192,19 @@
         "base_shift": 0.5,
         "width": 1024,
         "height": 1024
+      }
+    },
+    "4:easycache": {
+      "class_type": "EasyCache",
+      "inputs": {
+        "model": [
+          "4:shift",
+          0
+        ],
+        "reuse_threshold": 0.2,
+        "start_percent": 0.15,
+        "end_percent": 0.95,
+        "verbose": false
       }
     }
   },

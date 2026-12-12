@@ -1,24 +1,19 @@
 -- Proactive companion messages: opt-in, bounded cadence, and durable provenance.
--- Apply through the normal migration runner; do not run against production directly.
-ALTER TABLE "recent_chats"
-  ADD COLUMN IF NOT EXISTS "proactive_enabled" BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS "proactive_interval_hours" INTEGER NOT NULL DEFAULT 24,
-  ADD COLUMN IF NOT EXISTS "proactive_next_at" TIMESTAMP(3);
+-- SUPERSEDED: Prisma owns this DDL. Migration 20260912080000_proactive_messages
+-- created snake_case columns and 20260912210000_proactive_columns_camel_case
+-- renamed them to the table's camelCase convention ("proactiveEnabled",
+-- "proactiveIntervalHours", "proactiveNextAt"). The original copy of the first
+-- migration kept here re-added the obsolete snake_case columns, constraint and
+-- index on replay. Apply schema changes with `prisma migrate deploy`; this file
+-- is now a no-op on a migrated database and refuses on any other.
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'recent_chats_proactive_interval_hours_check') THEN
-    ALTER TABLE "recent_chats" ADD CONSTRAINT "recent_chats_proactive_interval_hours_check"
-      CHECK ("proactive_interval_hours" BETWEEN 6 AND 168);
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'recent_chats' AND column_name = 'proactiveEnabled'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'chat_turns' AND column_name = 'origin'
+  ) THEN
+    RAISE EXCEPTION 'Proactive message columns are missing; run prisma migrate deploy instead of this file';
   END IF;
 END $$;
-CREATE INDEX IF NOT EXISTS "recent_chats_proactive_due_idx"
-  ON "recent_chats" ("proactive_enabled", "proactive_next_at")
-  WHERE "proactive_enabled" = true AND "status" = 'active';
-ALTER TABLE "chat_turns"
-  ADD COLUMN IF NOT EXISTS "origin" TEXT NOT NULL DEFAULT 'user';
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_turns_origin_check') THEN
-    ALTER TABLE "chat_turns" ADD CONSTRAINT "chat_turns_origin_check"
-      CHECK ("origin" IN ('user', 'proactive'));
-  END IF;
-END $$;
-CREATE INDEX IF NOT EXISTS "chat_turns_origin_idx" ON "chat_turns" ("origin", "createdAt");

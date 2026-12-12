@@ -39,10 +39,12 @@ SET
   "archivedAt" = COALESCE("archivedAt", CURRENT_TIMESTAMP),
   "updatedAt" = CURRENT_TIMESTAMP
 WHERE
-  "id" = 'seed-profile-video-beta-v1'
+  ("id" = 'seed-profile-video-beta-v1'
   OR "profileKey" = 'profile_video_beta_v1'
   OR "pipelineModel" = 'ltx23-gtanimation-int4-convrot'
-  OR "workflowKey" = 'ltx23-gtanimation-i2v';
+  OR "workflowKey" = 'ltx23-gtanimation-i2v')
+  -- Replay leaves already-retired rows untouched.
+  AND ("enabled" OR "rolloutPercent" <> 0 OR "status" <> 'archived' OR "archivedAt" IS NULL);
 
 INSERT INTO "generation_model_profiles" (
   "id",
@@ -162,7 +164,14 @@ SET
   "dryRunSummary" = EXCLUDED."dryRunSummary",
   "publishedAt" = EXCLUDED."publishedAt",
   "archivedAt" = NULL,
-  "updatedAt" = CURRENT_TIMESTAMP;
+  "updatedAt" = CURRENT_TIMESTAMP
+-- Once a later version of the route exists (gemma-mlx, mpsgraph, 480p ...), the
+-- v1 row is history: never reset it to active next to its successor.
+WHERE NOT EXISTS (
+  SELECT 1 FROM "generation_model_profiles" later
+  WHERE later."profileKey" = 'profile_video_redgraft_ltx25_v1'
+    AND later."id" <> 'seed-profile-video-redgraft-ltx25-v1'
+);
 
 DO $$
 BEGIN
@@ -191,11 +200,12 @@ BEGIN
     WHERE "profileKey" = 'profile_video_redgraft_ltx25_v1'
       AND "pipelineModel" = 'redgraft-ltx25-fast2k-int8-convrot'
       AND "workflowKey" = 'redgraft-ltx25-i2v'
-      AND "runnerConfig" ->> 'workflowVersion' = '1'
       AND "enabled" = true
       AND "rolloutPercent" = 100
       AND "status" = 'active'
       AND "archivedAt" IS NULL
+      -- The v1 publication itself, or a later version that superseded it.
+      AND ("runnerConfig" ->> 'workflowVersion' = '1' OR "id" <> 'seed-profile-video-redgraft-ltx25-v1')
   ) <> 1 THEN
     RAISE EXCEPTION 'RedGraft LTX 2.5 profile did not converge to one active row';
   END IF;

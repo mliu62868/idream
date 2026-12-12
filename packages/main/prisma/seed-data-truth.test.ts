@@ -441,7 +441,8 @@ describe("seed data provenance", () => {
     expect(profiles.find(p => p.profileKey === "profile_image_default_v1")).toMatchObject({
       pipelineModel: "redcraft-qw21t", workflowKey: "redcraft-qw21t", version: 8,
       costMultiplier: 1, requiredEntitlement: null, maxCount: 4,
-      runnerConfig: { workflowVersion: 4, publicSelection: { surface: "generator_image_edit" } },
+      runnerConfig: { workflowVersion: 5, publicSelection: { surface: "generator_image_edit" },
+        stepCache: { node: "EasyCache", reuseThreshold: 0.2, startPercent: 0.15, endPercent: 0.95 } },
     });
     expect(profiles.find(p => p.profileKey === "character-image-multi-identity")).toMatchObject({
       pipelineModel: "redcraft-multi-identity", costMultiplier: 1.4,

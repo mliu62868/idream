@@ -28,6 +28,21 @@ BEGIN
     RAISE EXCEPTION 'expected exactly 7 known RedCraft Krea2 profiles, found %', target_count;
   END IF;
 
+  -- Later publications (2026-09-25 redqw21 default, 2026-10-04 Krea retirement)
+  -- archived these routes again. Replaying this restore would reactivate them
+  -- next to their successors, so refuse without writing.
+  IF EXISTS (
+    SELECT 1 FROM generation_model_profiles
+    WHERE id IN (
+        'seed-profile-character-image-single-identity-redcraft-v1',
+        'cms9mtnmd00014dl7fimo5kju',
+        'seed-profile-image-premium-v2'
+      )
+      AND "archivedAt" >= TIMESTAMP '2026-08-30'
+  ) THEN
+    RAISE EXCEPTION 'RedCraft Krea2 routes were superseded after this restore; do not replay it';
+  END IF;
+
   SELECT count(*)
   INTO active_job_count
   FROM generation_jobs

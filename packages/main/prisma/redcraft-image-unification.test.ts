@@ -33,7 +33,7 @@ type Profile = Record<string, unknown> & {
   maxCount: number;
 };
 
-// The seed now publishes the 2026-12-12 Omni checkpoint on these route keys.
+// The seed now publishes the 2026-12-12 Omni checkpoint (default route with EasyCache) on these route keys.
 // This historical cutover ran against the released RedCraft rows, so put those
 // pins back first; everything else about the seeded catalogue stays current.
 const releasedWorkflowPins: Record<string, number> = {
@@ -44,7 +44,7 @@ async function restoreReleasedRedcraft(client: pg.Client) {
   for (const row of await profiles(client)) {
     const pin = releasedWorkflowPins[row.workflowKey];
     if (row.status !== "active" || pin === undefined) continue;
-    const { turboLora: _merged, ...config } = row.runnerConfig;
+    const { turboLora: _merged, stepCache: _stepCache, ...config } = row.runnerConfig;
     const modelPath = config.diffusionModelPath.replace(/[^/]+$/, "fineview_qw21_turbo_fixed_int8.safetensors");
     await patchProfile(client, row.id, {
       label: String(row.label).replace("Qwen 2.1 Omni", "RedCraft / FineView"),

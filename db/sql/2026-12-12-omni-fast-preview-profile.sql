@@ -38,14 +38,15 @@ BEGIN
   SELECT * INTO standard FROM generation_model_profiles
     WHERE "profileKey" = 'profile_image_default_v1' AND status = 'active';
   IF standard."workflowKey" IS DISTINCT FROM 'redcraft-qw21t'
-    OR standard."runnerConfig"->>'workflowVersion' IS DISTINCT FROM '4'
+    -- v5 (2026-12-12-omni-step-cache-default.sql) only adds the step cache.
+    OR standard."runnerConfig"->>'workflowVersion' NOT IN ('4','5')
     OR standard."runnerConfig"->>'diffusionModelSha256' IS DISTINCT FROM omni_sha
     OR standard."runnerConfig"->'turboLora'->>'path' !~ '/loras/chatrlabs-omni-turbo-8step-fp32\.safetensors$'
     OR standard."runnerConfig"->>'workflowPath' !~ '/redcraft-qw21t\.json$' THEN
     RAISE EXCEPTION 'The default image profile is not the published Omni configuration; run 2026-12-12-omni-default-image-model.sql first';
   END IF;
 
-  fast_config := (standard."runnerConfig" - 'publicSelection' - 'templateIntent') || jsonb_build_object(
+  fast_config := (standard."runnerConfig" - 'publicSelection' - 'templateIntent' - 'stepCache') || jsonb_build_object(
     'apiModelId','omni-qw21-turbo4','workflowVersion',1,
     'workflowPath',regexp_replace(standard."runnerConfig"->>'workflowPath','redcraft-qw21t\.json$','omni-qw21-turbo4.json'),
     'turboLora',(standard."runnerConfig"->'turboLora') || jsonb_build_object(
