@@ -7,6 +7,7 @@ import {
 
 const sql = await historicalCutoverSql(new URL("../../../db/sql/2026-12-12-omni-default-image-model.sql", import.meta.url));
 const fastSql = await historicalCutoverSql(new URL("../../../db/sql/2026-12-12-omni-fast-preview-profile.sql", import.meta.url));
+const easyCacheSql = await historicalCutoverSql(new URL("../../../db/sql/2026-12-12-omni-step-cache-default.sql", import.meta.url));
 const modelRoot = "/srv/shared models";
 const workflowRoot = "/srv/idream/packages/gen/workflows";
 const omniSha = "90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e";
@@ -144,5 +145,53 @@ describe("Qwen 2.1 Omni fast preview profile", () => {
     expect(await profiles(client)).toEqual(after);
     await client.query(`UPDATE generation_model_profiles SET "workflowKey" = 'redcraft-qw21t' WHERE "profileKey" = 'profile_image_fast_v1'`);
     await expectHistoricalCutoverRejected(client, fastSql, "already exists with a different configuration");
+  }));
+});
+
+describe("Qwen 2.1 Omni default EasyCache", () => {
+  const stepCache = { node: "EasyCache", reuseThreshold: 0.2, startPercent: 0.15, endPercent: 0.95 };
+
+  it("republishes only the default route on workflow v5 with the step cache and replays inertly", async () => withHistoricalImageCatalog(async (client) => {
+    await prepareRedcraftCatalog(client);
+    await expectHistoricalCutoverRejected(client, easyCacheSql, "differs from the published Omni v4 configuration");
+    await client.query(sql);
+    const before = await profiles(client);
+    await client.query(easyCacheSql);
+    const after = await profiles(client);
+    const previous = before.find((p) => p.profileKey === "profile_image_default_v1" && p.status === "active")!;
+    expect(after.find((p) => p.id === previous.id)).toEqual({ ...previous, status: "archived", archivedAt: expect.any(Date), updatedAt: expect.any(Date) });
+    const current = after.filter((p) => p.profileKey === "profile_image_default_v1" && p.status === "active");
+    expect(current).toHaveLength(1);
+    expect(current[0]).toEqual({
+      ...previous, id: `profile_image_default_v1-omni-easycache-v${previous.version + 1}`, version: previous.version + 1,
+      runnerConfig: { ...(previous.runnerConfig as Record<string, unknown>), workflowVersion: 5, stepCache },
+      dryRunSummary: expect.objectContaining({ source: "2026-12-12-omni-step-cache-default", previousProfileId: previous.id }),
+      publishedAt: expect.any(Date), createdAt: expect.any(Date), updatedAt: expect.any(Date),
+    });
+    // Edit, identity and variation routes keep their uncached workflows.
+    expect(after.filter((p) => p.profileKey !== "profile_image_default_v1"))
+      .toEqual(before.filter((p) => p.profileKey !== "profile_image_default_v1"));
+    await client.query(easyCacheSql);
+    expect(await profiles(client)).toEqual(after);
+
+    // The fast preview can still be added afterwards, without the step cache.
+    await client.query(fastSql);
+    const fast = (await profiles(client)).find((p) => p.profileKey === "profile_image_fast_v1");
+    expect(fast?.runnerConfig).toMatchObject({ workflowVersion: 1, apiModelId: "omni-qw21-turbo4" });
+    expect(fast?.runnerConfig).not.toHaveProperty("stepCache");
+  }));
+
+  it("refuses pending default-route work and a drifted default without writing", async () => withHistoricalImageCatalog(async (client) => {
+    await prepareRedcraftCatalog(client);
+    await client.query(sql);
+    const job = await createHistoricalJob(client, {
+      id: "test-easycache-pending-job", mode: "image", status: "running", model: "redcraft-qw21t",
+      profileId: "profile_image_default_v1", controls: { workflowKey: "redcraft-qw21t", workflowVersion: 4 },
+    });
+    await expectHistoricalCutoverRejected(client, easyCacheSql, "Pending default image work must finish");
+    await client.query("UPDATE generation_jobs SET status = 'completed' WHERE id = $1", [job.id]);
+    await client.query(`UPDATE generation_model_profiles SET steps = 6
+      WHERE "profileKey" = 'profile_image_default_v1' AND status = 'active'`);
+    await expectHistoricalCutoverRejected(client, easyCacheSql, "differs from the published Omni v4 configuration");
   }));
 });

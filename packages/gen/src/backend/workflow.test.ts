@@ -103,12 +103,12 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     expectConnectedGraph(graph);
   });
 
-  it("serves Omni text-to-image and one reference with the measured eight-step Turbo default recipe", async () => {
+  it("serves Omni text-to-image and one reference with the measured eight-step Turbo recipe and EasyCache", async () => {
     const descriptors = await loadWorkflowDescriptors(WORKFLOWS_DIR);
     const workflow = descriptors.find((d) => d.workflowKey === "redcraft-qw21t");
     if (!workflow || workflow.backendKind !== "comfyui") throw new Error("missing default Qwen workflow");
     expect(workflowRunsWithoutReferences(workflow)).toBe(true);
-    expect(workflow.version).toBe(4);
+    expect(workflow.version).toBe(5);
     expect(workflow.inputs.find((slot) => slot.key === "steps")?.default).toBe(8);
     expect(workflow.identity.maxReferences).toBe(1);
     const referenceCases: Record<string, string>[] = [{}, { source_image: "adult-portrait.png" }];
@@ -120,8 +120,13 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
       expect(graph["3"]?.inputs.vae_name).toBe("texture_fix_vae_for_qwen_image_2.1_bf16.safetensors");
       expect(graph["2"]?.inputs.device).toBe("mps");
       expect(graph["4:shift"]).toEqual({ class_type: "ModelSamplingFlux", inputs: { model: ["4", 0], max_shift: 0.6935483870967742, base_shift: 0.5, width: 1024, height: 1024 } });
+      // Step cache measured 2026-12-12 (docs/research/OMNI_VS_REDCRAFT_NSFW_AB_2026-12-11.md):
+      // 0.2 skips 2-3 of 8 steps; 0.4 visibly degraded skin texture.
+      expect(graph["4:easycache"]).toEqual({ class_type: "EasyCache", inputs: {
+        model: ["4:shift", 0], reuse_threshold: 0.2, start_percent: 0.15, end_percent: 0.95, verbose: false,
+      } });
       expect(graph["7"]).toEqual({ class_type: "KSampler", inputs: {
-        model: ["4:shift", 0], positive: ["900:0", 0], negative: ["5", 1],
+        model: ["4:easycache", 0], positive: ["900:0", 0], negative: ["5", 1],
         latent_image: ["6", 0], seed: 123, steps: 8, cfg: 1,
         sampler_name: "euler", scheduler: "simple", denoise: 1,
       } });
@@ -150,10 +155,13 @@ describe("loadWorkflowDescriptors (real files on disk)", () => {
     expect(graph["7"]?.inputs.steps).toBe(4);
     expect(graph["5"]?.inputs["images.image_1"]).toBeUndefined();
     expectConnectedGraph(graph);
-    // Only the LoRA, step count and output prefix differ from the standard text route.
+    // Only the LoRA, step count, output prefix and step cache differ from the standard
+    // text route; four steps leave EasyCache nothing to skip.
+    expect(Object.values(graph).some((node) => node.class_type === "EasyCache")).toBe(false);
+    expect(graph["7"]?.inputs.model).toEqual(["4:shift", 0]);
     const standardGraph = bindComfySlots(standard, { prompt: "a blue jacket", seed: 123, width: 832, height: 1024 });
     const differing = Object.keys(standardGraph).filter((id) => JSON.stringify(standardGraph[id]) !== JSON.stringify(graph[id]));
-    expect(differing.sort()).toEqual(["1:resident", "7", "9"]);
+    expect(differing.sort()).toEqual(["1:resident", "4:easycache", "7", "9"]);
   });
 
   it("loads the qwen-image-edit img2img descriptor and validates it against the schema", async () => {

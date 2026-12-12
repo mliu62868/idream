@@ -430,7 +430,8 @@ WITH premium AS (
         AND replacement."cfgScale" = 1 AND replacement."modelFormat" = 'safetensors'
         AND replacement."convertedModelPath" IS NULL
         AND replacement."runnerConfig" ->> 'apiModelId' = 'redcraft-qw21t'
-        AND replacement."runnerConfig" ->> 'workflowVersion' = '4'
+        AND replacement."runnerConfig" ->> 'workflowVersion' = '5'
+        AND replacement."runnerConfig" #>> '{stepCache,node}' = 'EasyCache'
         AND replacement."runnerConfig" ->> 'diffusionModelPath' = replacement."sourceModelPath"
         AND replacement."runnerConfig" ->> 'diffusionModelSha256' = '90ad49ec21d9477f8ae4f976ba9a9a5d97b8c4248b813eae2cc214a2f50f490e'
         AND replacement."runnerConfig" #>> '{turboLora,sha256}' = '77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43'

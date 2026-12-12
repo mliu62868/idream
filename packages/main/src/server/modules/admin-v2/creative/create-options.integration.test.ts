@@ -48,7 +48,7 @@ describe("Creative Run create options projection", () => {
           pipelineModel: "redcraft-qw21t",
           workflowKey: "redcraft-qw21t",
           runnerConfig: {
-            workflowVersion: 4,
+            workflowVersion: 5,
             capabilities: { textToImage: true },
           },
           allowedOrientations: ["1:1", "16:9"],
@@ -67,7 +67,7 @@ describe("Creative Run create options projection", () => {
           pipelineModel: "redcraft-qw21t",
           workflowKey: "redcraft-qw21t",
           runnerConfig: {
-            workflowVersion: 4,
+            workflowVersion: 5,
             capabilities: { textToImage: true },
           },
           allowedOrientations: ["1:1"],
@@ -132,7 +132,7 @@ describe("Creative Run create options projection", () => {
       expect.objectContaining({
         profileKey: `${profilePrefix}-compatible`,
         workflowKey: "redcraft-qw21t",
-        workflowVersion: 4,
+        workflowVersion: 5,
         recommended: expect.any(Boolean),
       }),
     ]));

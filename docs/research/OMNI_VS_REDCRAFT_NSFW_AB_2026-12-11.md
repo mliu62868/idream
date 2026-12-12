@@ -103,3 +103,19 @@ Omni 慢的来源是步数多 2 步，加上没有常驻 BF16 加速和前缀缓
 - 实测 source revision `idream-worktree-1dfc3ae6de9200e51a4001c4c6c809ba6a4068ed36371662d12e4e502046ad58`（HEAD `f115c74dd`，工作区含与本测试无关的未提交改动）。
 - 共 41 次本地原生请求：40 次成功（RedCraft、Omni 非常驻、常驻 hook、常驻合并各 10）＋ 1 次常驻 LoRA 失败。没有修改正式工作流、Main profile 或数据库；运行时代码只改了 `packages/gen/comfyui_nodes/idream_qwen21`（新增可选输入和节点，默认行为不变，未提交）。打通阶段的 source revision 为 `idream-worktree-1b5d9aa77064ca364b6e36a1cb1baf2a82213aab7dcc1219c1f4e9bc891729e4`。新增模型文件：上述 Omni INT8 与 8 步 Turbo LoRA，放在 `ComfyUI-Shared/models` 对应目录。
 - `comfyui-image` 测试前为 stopped，经项目 lease 启动，结束后经同一路径恢复 stopped。
+
+## EasyCache 跨步缓存（2026-12-12）
+
+用 ComfyUI 自带的 `EasyCache` 节点（`comfy_extras/nodes_easycache.py`，实验性）。节点挂在 `ModelSamplingFlux` 之后、`KSampler` 之前，`start_percent 0.15`、`end_percent 0.95`。测的是正式 `redcraft-qw21t@4`（Omni 8 步，常驻时合并 LoRA，带前缀缓存），8 个用例、种子、harness 与上文相同，三组在同一 runner 上连续跑完，期间 `comfyui-video` 在线。证据见 `.scratch/omni-easycache-20261212/`，source revision 为 `idream-worktree-01cce22b…`。
+
+| 配置 | 文生图原生中位 | 单参考原生中位 | 采样中位（文生图 / 单参考） | 跳过步数 | 与基线平均像素差 |
+| --- | ---: | ---: | ---: | --- | --- |
+| 基线（无缓存） | 47.8 s | 61.7 s | 43.0 / 53.7 s | 0 | — |
+| EasyCache 0.2 | 34.6 s（−28%） | 46.4 s（−25%） | 29.7 / 38.2 s | 6 张 2 步，2 张 3 步 | 1.9～4.0 / 255 |
+| EasyCache 0.4 | 31.4 s（−34%） | 42.9 s（−31%） | 26.5 / 34.8 s | 每张 3 步 | 3.0～5.1 / 255 |
+
+- 构图、姿势、人物身份和露骨内容三组一致，没有出现肢体崩坏或多余人物。
+- 看原尺寸：0.2 与基线基本分不出来；0.4 皮肤上开始有细小斑驳噪点，脸部略显颗粒感。
+- 每张图的跨步缓存状态各自独立，不影响前缀缓存和常驻合并 LoRA。
+- 结论：0.2 是候选默认值，耗时降到 RedCraft 6 步的水平（37.6 / 51.3 s）。0.4 收益只多几个百分点，画质代价更明显，不建议用。4 步档不适用：步数太少，没有可跳的步。
+- **已上线（2026-12-12）。** `redcraft-qw21t` 升到 v5 并接入 EasyCache 0.2，开发库已执行 `db/sql/2026-12-12-omni-step-cache-default.sql`（默认档 v10）。正式工作流冒烟 1 张文生图：跳过 2 步，采样 28.3 s。男性、多人和更多种子的样本仍未覆盖。

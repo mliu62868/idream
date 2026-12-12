@@ -46,7 +46,7 @@ describe("Creative Run v2 brief and launch", () => {
         pipelineModel: "redcraft-qw21t",
         workflowKey: "redcraft-qw21t",
         runnerConfig: {
-          workflowVersion: 4,
+          workflowVersion: 5,
           capabilities: { textToImage: true },
         },
         allowedOrientations: ["1:1", "16:9"],
@@ -175,8 +175,8 @@ describe("Creative Run v2 brief and launch", () => {
       where: { requestId: { in: jobIds } },
       select: { workflowKey: true, workflowVersion: true },
     })).toEqual([
-      { workflowKey: "redcraft-qw21t", workflowVersion: 4 },
-      { workflowKey: "redcraft-qw21t", workflowVersion: 4 },
+      { workflowKey: "redcraft-qw21t", workflowVersion: 5 },
+      { workflowKey: "redcraft-qw21t", workflowVersion: 5 },
     ]);
     expect(await prisma.mainOutboxEvent.count({
       where: {

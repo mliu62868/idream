@@ -87,7 +87,9 @@ function qwen21ImageRunnerConfig(workflowKey: string, apiModelId: string, workfl
   };
 }
 const QWEN21_IMAGE_RUNNER_CONFIG = {
-  ...qwen21ImageRunnerConfig("redcraft-qw21t", "redcraft-qw21t", 4),
+  ...qwen21ImageRunnerConfig("redcraft-qw21t", "redcraft-qw21t", 5),
+  // Native EasyCache in the v5 descriptor (2026-12-12-omni-step-cache-default.sql).
+  stepCache: { node: "EasyCache", reuseThreshold: 0.2, startPercent: 0.15, endPercent: 0.95 },
   publicSelection: { surface: "generator_image_edit" },
   capabilities: { textToImage: true, stableSeed: true, referenceImages: true, initImage: true, lora: false },
 };
